@@ -8,6 +8,7 @@ pub mod files;
 pub mod hostkey;
 pub mod logs;
 pub mod monitor;
+pub mod procs;
 mod session;
 pub mod ssh_config;
 pub mod sysinfo;

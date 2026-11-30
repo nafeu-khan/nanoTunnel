@@ -290,6 +290,10 @@ OPS_NET=host dev/run.sh cargo run -q -p ssh-core --example hostkey_probe -- 127.
 # System view backend: inventory, interfaces, processes, services (read-only)
 OPS_NET=host dev/run.sh cargo run -q -p ssh-core --example sysinfo_probe -- 127.0.0.1 2222 dev dev
 
+# Dashboard "Usage by program" reader: 3 samples, CPU deltas, server process count must stay constant,
+# reader exits on close (works on both :2222 and :2223; --burn adds a CPU-busy process to see CPU %)
+OPS_NET=host dev/run.sh cargo run -q -p ssh-core --example procs_probe -- 127.0.0.1 2222 dev dev
+
 # Docker view backend (read-only: never changes containers; reports "not installed" on the test sshd)
 OPS_NET=host dev/run.sh cargo run -q -p ssh-core --example docker_probe -- 127.0.0.1 2222 dev dev
 

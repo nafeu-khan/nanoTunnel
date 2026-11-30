@@ -408,7 +408,7 @@ kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid var(--line-2);
 
 /* usage by program (CPU / Memory cards) */
 .usage { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
-.usage-toggle { border: 0; background: transparent; padding: 4px 2px; color: var(--muted); font-size: 11.5px; letter-spacing: .4px; display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; }
+.usage-toggle { justify-content: flex-start; border: 0; background: transparent; padding: 4px 2px; color: var(--muted); font-size: 11.5px; letter-spacing: .4px; display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; }
 .usage-toggle:hover { color: var(--text); background: transparent; }
 .usage.open .usage-toggle { color: var(--text); }
 .u-live { margin-left: auto; font-size: 10.5px; padding: 1px 7px; border-radius: 9px; border: 1px solid var(--line-2); color: var(--muted); }

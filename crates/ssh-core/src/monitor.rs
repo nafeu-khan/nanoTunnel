@@ -89,7 +89,8 @@ const EXEC_LOOP_SCRIPT: &str = r#"while IFS= read -r _; do for f in /proc/uptime
 
 struct ExecLoop {
     read: ChannelReadHalf,
-    write: ChannelWriteHalf<Msg>,
+    /// `None` only while being dropped.
+    write: Option<ChannelWriteHalf<Msg>>,
     buf: Vec<u8>,
 }
 
@@ -97,13 +98,13 @@ impl ExecLoop {
     async fn start(session: &SshSession) -> Result<Self> {
         let cmd = format!("exec bash --noprofile --norc -c '{EXEC_LOOP_SCRIPT}'");
         let (read, write) = session.open_exec(&cmd).await?.split();
-        let mut me = Self { read, write, buf: Vec::new() };
+        let mut me = Self { read, write: Some(write), buf: Vec::new() };
         me.sample().await?; // fails fast if bash is missing
         Ok(me)
     }
 
     async fn sample(&mut self) -> Result<[String; 5]> {
-        self.write.data_bytes(&b"\n"[..]).await?;
+        self.write.as_ref().ok_or(Error::ChannelClosed)?.data_bytes(&b"\n"[..]).await?;
         loop {
             if let Some(end) = self.buf.windows(2).position(|w| w == b"\x1d\n") {
                 let chunk: Vec<u8> = self.buf.drain(..end + 2).collect();
@@ -118,6 +119,20 @@ impl ExecLoop {
                 Some(_) => {}
                 None => return Err(Error::ChannelClosed),
             }
+        }
+    }
+}
+
+impl Drop for ExecLoop {
+    /// russh does not close a channel when its halves are dropped; without this
+    /// the idle bash would live on the server until the SSH connection ends
+    /// (e.g. after monitor_stop while still connected).
+    fn drop(&mut self) {
+        if let (Some(write), Ok(rt)) = (self.write.take(), tokio::runtime::Handle::try_current()) {
+            rt.spawn(async move {
+                let _ = write.eof().await;
+                let _ = write.close().await;
+            });
         }
     }
 }

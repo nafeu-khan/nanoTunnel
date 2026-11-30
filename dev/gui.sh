@@ -16,8 +16,8 @@ case "${1:-}" in
       -e HOME=/work/.cache/gui-home -e DISPLAY=:77 -e NO_AT_BRIDGE=1 -e WEBKIT_DISABLE_DMABUF_RENDERER=1 -e LIBGL_ALWAYS_SOFTWARE=1 -e AGENT_KEY="${AGENT_KEY:-}" \
       -v "$root:/work" -w /work ops-toolchain \
       bash -c "Xvfb :77 -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 & sleep 1; openbox >/dev/null 2>&1 & sleep 0.5; if [ -n \"\$AGENT_KEY\" ]; then eval \$(ssh-agent -s) >/dev/null; ssh-add -q \"\$AGENT_KEY\"; fi; exec dbus-run-session -- $bin >/work/.cache/gui-home/app.log 2>&1" >/dev/null
-    for _ in $(seq 30); do docker exec $name xdotool search --name '^Ops$' >/dev/null 2>&1 && break; sleep 1; done
-    docker exec $name sh -c 'W=$(xdotool search --name "^Ops$" | head -1); xdotool windowmove $W 0 0 windowsize $W 1280 780'; sleep 3 ;;
+    for _ in $(seq 30); do docker exec $name xdotool search --name '^nanoTunnel$' >/dev/null 2>&1 && break; sleep 1; done
+    docker exec $name sh -c 'W=$(xdotool search --name "^nanoTunnel$" | head -1); xdotool windowmove $W 0 0 windowsize $W 1280 780'; sleep 3 ;;
   do)
     docker exec $name bash -c 'c(){ xdotool mousemove $(($1-25)) $(($2+15)); sleep 0.15; xdotool mousemove $1 $2; sleep 0.15; xdotool click 1; sleep 0.3; }; t(){ xdotool type --delay 50 "$1"; }; k(){ xdotool key "$@"; }; '"$2" ;;
   shot) docker exec $name import -window root "/work/target/gui-shots/$2.png" ;;

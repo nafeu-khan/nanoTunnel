@@ -136,6 +136,7 @@ ops/
 │       │   ├── tunnel.rs      Local port forwarding (ssh -L) with traffic counters
 │       │   ├── ssh_config.rs  Reads ~/.ssh/config for the Import dialog
 │       │   ├── sysinfo.rs     System view: OS/hardware inventory, listening ports, interfaces, ps, kill, systemd services
+│       │   ├── procs.rs       Dashboard "Usage by program": on-demand /proc reader (one persistent bash, builtins only), grouping
 │       │   ├── docker.rs      Docker view: docker CLI over exec (containers, stats, logs, images, volumes, networks, compose)
 │       │   ├── logs.rs        Logs view: /var/log discovery, tail and follow over SFTP; journalctl view/follow
 │       │   ├── cron.rs        Cron view: crontab parser/scheduler, safe crontab edit with backups, run now, systemd timers
@@ -148,6 +149,7 @@ ops/
 │           ├── jump_probe.rs   Connect to a target through a jump host, run hostname on both
 │           ├── hostkey_probe.rs Host keys: known key silent, key-type change refused, pinned type asked first
 │           ├── sysinfo_probe.rs System view backend: inventory, interfaces, processes, services
+│           ├── procs_probe.rs   Usage-by-program reader: grouping, CPU deltas, constant process count
 │           ├── docker_probe.rs  Docker view backend, read-only (never changes containers)
 │           ├── logs_probe.rs    Log discovery, tail, follow, journal
 │           ├── cron_probe.rs    Cron load/edit/backup/run; `--fake` adds a stand-in crontab for servers without cron
@@ -169,6 +171,7 @@ ops/
 │       ├── secrets.rs         OS keychain get/set/delete (stubs on Android/iOS)
 │       ├── files.rs           File-manager + ~/.ssh/config import commands, throttled progress
 │       ├── sysinfo.rs         sysinfo_* commands; decodes `ip -j addr` JSON
+│       ├── procs.rs           procs_sample / procs_stop; one ProcWatch per server, closed after 30 s idle
 │       ├── docker.rs          docker_* commands; registry of running `docker logs -f` streams
 │       ├── logs.rs            logs_* commands; registry of running follow streams
 │       ├── cron.rs            cron_* commands
@@ -184,7 +187,8 @@ ops/
 │   ├── assets/fonts/          JetBrains Mono Nerd Font (OFL licence), bundled for offline use
 │   ├── components/
 │   │   ├── TerminalView.tsx   One xterm.js terminal bound to one PTY channel; touch key bar
-│   │   ├── Dashboard.tsx      Gauges, charts, per-core bars, network, filesystems
+│   │   ├── Dashboard.tsx      Gauges, charts, per-core bars, network (compact/all), filesystems
+│   │   ├── UsageBreakdown.tsx "Usage by program" tree in the CPU/Memory cards + useProcUsage polling hook
 │   │   ├── FileManager.tsx    SFTP browser, transfers with progress, built-in text editor
 │   │   ├── Tunnels.tsx        Port-forward list/form, live counters
 │   │   └── Dialogs.tsx        ServerForm, ConnectDialog, ImportDialog, HostKeyDialog
@@ -262,6 +266,7 @@ edit it. Settings worth knowing: `applicationId`/namespace `com.ops.workstation`
 | `files.rs` | File-manager methods on `SshSession` (all over the shared SFTP channel): `list_dir` (dirs first, case-insensitive), `is_dir`, `mkdir`, `rename`, `remove` (file, symlink or **empty** dir only; no recursive delete by design), `open_text` (regular files only, ≤ 2 MiB, UTF-8 only; returns `TextFile { content, real_path }`), `save_text(path, content, opened_as)` (refuses if `path` no longer resolves to `opened_as`; atomic temp-file + rename, falls back to in-place write if ownership would change; see "File transfer" for the symlink-safety rules), `read_text`/`write_text` (same without the path check), `download`/`upload` (256 KiB chunks, progress callback; regular files only; upload refuses to overwrite and creates with O_EXCL). |
 | `tunnel.rs` | `forward_local(TunnelSpec)`: listens on a local TCP port (default bind `127.0.0.1`, port 0 = pick free port) and carries each accepted connection over a new `direct-tcpip` channel. Counts active/total/failed connections and bytes in/out. Dropping the `Tunnel` stops it. |
 | `ssh_config.rs` | Parses `~/.ssh/config`: `Host` blocks with `HostName`, `User`, `Port`, `IdentityFile`, defaults from `Host *` and the global section; wildcard patterns and `Match` blocks are skipped. Read-only. |
+| `procs.rs` | Dashboard "Usage by program". `ProcWatch::start()` opens **one** persistent `bash --noprofile --norc` exec (plus a one-time `getconf PAGESIZE`) that blocks on stdin and, per request, dumps the aggregate `cpu` line of `/proc/stat` and every `/proc/<pid>/stat` + one cgroup line with builtins only (0 processes per sample, about 3 ms on a small host). `sample()` computes CPU % per process as a share of the whole machine (Δ utime+stime / Δ total jiffies, same as the gauge; the first sample after a start has `cpu_ready: false`), memory as RSS, and groups into Containers (per container; names from `docker ps` at most once per 60 s, only for unseen ids) / Services (per systemd unit) / User sessions / Other (per program) / Kernel threads (totals only). Closes its channel explicitly on drop (russh doesn't). |
 | `sysinfo.rs` | System view. `sysinfo_inventory()`: OS (`/etc/os-release`), kernel, hostname, uptime, CPU, memory and listening sockets (`/proc/net/{tcp,tcp6,udp,udp6}`), **all by SFTP reads** (one `uname -m` only if the architecture can't be inferred). One exec each, on demand: `sysinfo_interfaces()` (`ip -j addr`, else `ip -o addr`, else `hostname -I`; the JSON is decoded in `src-tauri/src/sysinfo.rs`), `sysinfo_processes()` (GNU `ps -eo ... --sort=-pcpu`, busybox fallback; hides its own probe), `sysinfo_kill(pid, force)` (`kill -TERM` / `-KILL`, pid validated as a number), `sysinfo_services()` (`systemctl list-units --type=service --all`), `sysinfo_service_status(unit)` (`systemctl status -n 30`). Services are shown, not started/stopped. |
 | `docker.rs` | Docker view. Agentless: every operation is one `docker` CLI command over exec (`docker version`, `ps -a`, `stats --no-stream`, `inspect`, `logs`, `images`, `rmi`, `image prune -f`, `system df`, `volume ls`, `network ls`, `compose -p ... up -d/down/restart/pull`), output parsed from `--format '{{json .}}'`. Container actions: start, stop, restart, pause, unpause, remove (`rm` without `-f`, so a running container is refused). Container ids/names are validated before use. `docker_follow_logs()` runs ONE `docker logs -f --tail 0` while the user follows. `DockerError` turns "permission denied ... docker.sock" into a hint (add the user to the `docker` group). Needs `serde_json` (now a dependency of ssh-core). |
 | `logs.rs` | Logs view. `logs_discover()` lists `/var/log` two levels deep over SFTP (groups, rotated/compressed files) and checks once for `journalctl`. `log_tail()` reads backwards in chunks (≤ 8 MiB, ≤ 5000 lines, lines cut at 64 KiB). `log_follow()` opens the file once and fstat's the **open SFTP handle** every 1.5 s (no process); every 4th poll it also stats the path to detect rotation; truncation is seen on the handle. More than 4 MiB appearing between polls skips to the last 1 MiB. `journal_view()` = one `journalctl -n N` exec; `journal_follow()` = ONE `journalctl -f` while following. `log_download()` copies at most the last 50 MiB (compressed files whole or refused). `friendly_error()` adds the "add the user to adm/systemd-journal" hint. |
@@ -277,6 +282,7 @@ edit it. Settings worth knowing: `applicationId`/namespace `com.ops.workstation`
 | `servers.rs` | `ServerProfile` (id, name, host, port, user, keyPath, group, useAgent, jumpVia, tunnels) and load/save of `servers.json` (write to temp + rename). |
 | `secrets.rs` | Keychain access via the `keyring` crate, service name `com.ops.workstation`, account = server id. On Android/iOS the functions are stubs: `available()` is false, `set` errors. Calls run on a blocking thread. |
 | `files.rs` | File-manager commands (thin wrappers over `ssh-core::files`) and `ssh_config_import`. Progress is throttled to about 10 messages/s. |
+| `procs.rs` | `procs_sample` / `procs_stop` over `ssh-core::procs`. State lives in its own `ProcsState` (not the Registry); a watch unused for 30 s is closed; `ssh_disconnect` drops it; after an error the same error is returned for 15 s without a new exec. |
 | `sysinfo.rs` | `sysinfo_*` commands over `ssh-core::sysinfo`; parses `ip -j addr` JSON with `serde_json`. |
 | `docker.rs` | `docker_*` commands over `ssh-core::docker`. Keeps a map of running `docker logs -f` streams (stream id → stop sender); an empty batch on the channel means the stream ended. |
 | `logs.rs` | `logs_*` commands over `ssh-core::logs`. Same stream map for file and journal follows; `logs_stream_stop` ends one. |
@@ -303,6 +309,8 @@ edit it. Settings worth knowing: `applicationId`/namespace `com.ops.workstation`
 | | `files_download(serverId, remote, local, onProgress)`, `files_upload(serverId, local, remoteDir, onProgress)` | files.rs | Progress `{done, total}`. |
 | Import | `ssh_config_import()` | files.rs | Reads `~/.ssh/config` on the user's machine. |
 | Tunnels | `tunnel_start(serverId, spec)`, `tunnel_stop(id)`, `tunnel_list(serverId)` | lib.rs | `tunnel_list` is local bookkeeping only (no server traffic). |
+| Dashboard | `procs_sample(serverId)` → `ProcUsage` | procs.rs | Starts the server's /proc reader on first use (one persistent bash); then 0 processes per sample. |
+| | `procs_stop(serverId)` | procs.rs | Ends the reader (bash exits). |
 | System | `sysinfo_inventory(serverId)` | sysinfo.rs | SFTP reads only. |
 | | `sysinfo_interfaces(serverId)`, `sysinfo_processes(serverId)`, `sysinfo_services(serverId)`, `sysinfo_service_status(serverId, unit)` | sysinfo.rs | One exec each. |
 | | `sysinfo_kill(serverId, pid, force)` | sysinfo.rs | **Changes the server**: SIGTERM, or SIGKILL with `force`. UI asks first. |
@@ -344,7 +352,8 @@ them (6 `sysinfo_`, 16 `docker_`, 9 `logs_`, 5 `cron_`, 6 `alerts_`).
 | `icons.tsx` | Icon glyphs from the Nerd Font (now including `bell` and `cog`); `fileIcon()` picks an icon by file name. |
 | `styles.css` | Shared CSS, dark theme variables on `:root`, phone layout, the 1500 px tab-label rule. Each feature folder has its own CSS file. |
 | `components/TerminalView.tsx` | Creates an xterm.js terminal, opens a PTY via `terminal_open`, writes incoming bytes, sends keystrokes and resizes. Optional `initialInput` prop is typed into the shell once it opens (the Docker "Shell" tab uses it to run `docker exec -it <id> sh -c '... bash || sh'`). On touch screens shows a key bar (Ctrl, Esc, Tab, arrows, Home/End, PgUp/PgDn, `| ~ / -`). |
-| `components/Dashboard.tsx` | Renders `Live`: CPU/memory gauges, history charts, per-core bars, network rates, filesystems table, tier badge. Pure display; no polling of its own. |
+| `components/Dashboard.tsx` | Renders `Live`: CPU/memory gauges, history charts, per-core bars, network rates, filesystems table, tier badge. Network shows the busiest 4 interfaces plus one summed "containers & bridges" row (veth*, br-*, docker0, cni…); "Show all" expands it, "always" remembers that per viewer (localStorage). Its only own polling is the opt-in usage panel below. |
+| `components/UsageBreakdown.tsx` | "Usage by program" panel in the CPU and Memory cards (sorted by that card's metric; group → container/service/program → process, top 8 per level + "N more"). `useProcUsage(serverId, enabled)` calls `procs_sample` every 3 s **only while a panel is open, the Dashboard is shown and the window isn't minimized**, and `procs_stop` as soon as that stops. Both cards share one hook, so one reader per server. Open/closed is remembered per viewer. |
 | `components/FileManager.tsx` | Directory browser (path bar, parent, refresh, hidden-file toggle), upload/download with progress list (uses the Tauri dialog plugin for file pickers), mkdir/rename/delete, built-in text editor. |
 | `components/Tunnels.tsx` | Add/start/stop/forget port forwards. Saved specs live in the server profile. Refreshes the running list every 2 s from `tunnel_list` (local only). "LAN" checkbox binds to `0.0.0.0`. |
 | `components/Dialogs.tsx` | `ServerForm` (add/edit; login method Password / Private key file / SSH agent; "Connect through" jump-server picker that hides choices which would create a loop), `ConnectDialog` (password or passphrase; "Remember in the system keychain" checkbox shown only if the keychain works), `ImportDialog` (pick hosts from `~/.ssh/config`), `HostKeyDialog` (TOFU prompt with fingerprint). |
@@ -439,6 +448,13 @@ process) while the window is hidden. `alertsKeepAwake()` in
 **per-server** setting: servers that merely follow the global default ("In
 app") still pause when minimized, and get no in-app alerts while minimized.
 Servers set to Off or On server only are unaffected.
+
+**Usage by program** (CPU/Memory cards) is separate from the poll mode and off by
+default. It exists only while a panel is open on the visible Dashboard: then one
+persistent `bash` on the server answers `procs_sample` every 3 s from `/proc`
+(builtins, no new process per sample); closing the panel, leaving the
+Dashboard, minimizing or disconnecting ends it (and an orphaned reader closes
+itself after 30 s without requests).
 
 "Hidden" combines the webview's `document.hidden` and the native
 `window-hidden` event that `lib.rs` emits on resize/focus changes (the webview

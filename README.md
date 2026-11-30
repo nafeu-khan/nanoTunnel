@@ -106,6 +106,7 @@ Windows and macOS installers cannot be built on Linux: push a `v*` tag and
 - [x] SFTP file manager: browse, upload/download with progress, rename, delete, mkdir, edit text files
 - [x] Linux installers (.deb/.rpm/.AppImage), release workflow for Windows/macOS/Android
 - [ ] Android: keychain storage, touch-friendly terminal keys, downloads via the Storage Access Framework
+- [x] Dashboard "Usage by program" (Task-Manager style: containers / services / programs → processes), sampled only while open; compact network list
 - [x] Port forwarding (local, like `ssh -L`), saved per server, live traffic counters
 - [x] SSH agent login (ssh-agent, Windows OpenSSH agent, Pageant) and jump hosts (like `ssh -J`)
 - [ ] Remote/dynamic (SOCKS) forwarding, auto-start saved tunnels on connect

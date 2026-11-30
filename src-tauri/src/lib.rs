@@ -6,6 +6,7 @@ mod cron;
 mod docker;
 mod files;
 mod logs;
+mod procs;
 mod secrets;
 mod servers;
 mod sysinfo;
@@ -108,7 +109,8 @@ async fn ssh_connect(
 }
 
 #[tauri::command]
-async fn ssh_disconnect(state: State<'_, AppState>, server_id: String) -> CmdResult<()> {
+async fn ssh_disconnect(state: State<'_, AppState>, procs: State<'_, procs::ProcsState>, server_id: String) -> CmdResult<()> {
+    procs.remove(&server_id);
     let s = {
         let mut reg = state.reg.lock().unwrap();
         reg.monitors.remove(&server_id);
@@ -257,6 +259,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .manage(procs::ProcsState::default())
         .setup(|app| {
             app.manage(AppState {
                 reg: Mutex::new(Registry::default()),
@@ -349,7 +352,9 @@ pub fn run() {
             alerts::alerts_server_uninstall,
             alerts::alerts_server_status,
             alerts::alerts_server_test,
+            procs::procs_sample,
+            procs::procs_stop,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running nanoCtl");
+        .expect("error while running nanoTunnel");
 }
