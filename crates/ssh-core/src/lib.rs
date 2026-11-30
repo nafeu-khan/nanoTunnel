@@ -1,0 +1,21 @@
+//! SSH engine: one multiplexed connection per server.
+
+pub mod alerts;
+pub mod cron;
+pub mod docker;
+mod error;
+pub mod files;
+pub mod hostkey;
+pub mod logs;
+pub mod monitor;
+mod session;
+pub mod ssh_config;
+pub mod sysinfo;
+pub mod terminal;
+pub mod tunnel;
+
+pub use error::{Error, Result};
+pub use hostkey::{HostKeyInfo, HostKeyPrompt};
+pub use monitor::{spawn_monitor, MonitorConfig, MonitorEvent, MonitorHandle, PollMode, Tier};
+pub use session::{Auth, ConnectOptions, SshSession};
+pub use terminal::{Terminal, TerminalEvent, TerminalInput};

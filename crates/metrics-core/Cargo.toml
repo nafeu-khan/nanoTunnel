@@ -1,0 +1,9 @@
+[package]
+name = "metrics-core"
+description = "Parsers and delta math for Linux /proc metrics. The server only serves raw kernel counters; all math happens here, on the client."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true

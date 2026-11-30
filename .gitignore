@@ -1,0 +1,6 @@
+target/
+node_modules/
+dist/
+tsconfig.tsbuildinfo
+src-tauri/gen/schemas/
+.cache/

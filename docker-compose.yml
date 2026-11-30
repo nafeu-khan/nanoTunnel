@@ -1,0 +1,28 @@
+# Run Ops in Docker and use it from your browser.
+#   docker compose up -d --build
+#   ssh -L 6080:localhost:6080 <this-server>     (from your laptop)
+#   open http://localhost:6080
+services:
+  ops:
+    build: { context: ., dockerfile: docker/Dockerfile }
+    image: ops:latest
+    container_name: ops
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6080:6080"   # localhost only: reach it through an SSH tunnel
+    environment:
+      VNC_PASSWORD: ${VNC_PASSWORD:-}
+    volumes:
+      - ops-data:/home/app/.local/share
+    shm_size: 512m
+    mem_limit: 1g
+    cpus: 1.0
+
+  # Optional throwaway SSH server to try the app: `docker compose --profile test up -d`
+  # In the app connect to host "sshd-test", port 22, user dev, password dev.
+  sshd-test:
+    profiles: ["test"]
+    build: dev/sshd
+
+volumes:
+  ops-data:

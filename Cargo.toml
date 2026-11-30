@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/metrics-core", "crates/ssh-core", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+metrics-core = { path = "crates/metrics-core" }
+ssh-core = { path = "crates/ssh-core" }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "fs", "net"] }
+tracing = "0.1"

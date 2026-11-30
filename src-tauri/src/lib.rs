@@ -1,0 +1,355 @@
+//! Tauri shell: thin IPC layer over `ssh-core`. No business logic lives here,
+//! so the same crates can back the Android build.
+
+mod alerts;
+mod cron;
+mod docker;
+mod files;
+mod logs;
+mod secrets;
+mod servers;
+mod sysinfo;
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use ssh_core::terminal::TerminalEvent;
+use ssh_core::{
+    spawn_monitor, ConnectOptions, HostKeyInfo, HostKeyPrompt, MonitorConfig, MonitorEvent, MonitorHandle, PollMode,
+    SshSession, TerminalInput,
+};
+use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tokio::sync::oneshot;
+
+pub(crate) type CmdResult<T> = Result<T, String>;
+
+/// Shows the host-key dialog in the UI and waits for the answer.
+struct UiHostKeyPrompt {
+    app: AppHandle,
+    next: AtomicU64,
+    pending: Mutex<HashMap<u64, oneshot::Sender<bool>>>,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct HostKeyRequest {
+    id: u64,
+    info: HostKeyInfo,
+}
+
+impl HostKeyPrompt for UiHostKeyPrompt {
+    fn confirm_unknown(&self, info: HostKeyInfo) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        Box::pin(async move {
+            let id = self.next.fetch_add(1, Ordering::Relaxed);
+            let (tx, rx) = oneshot::channel();
+            self.pending.lock().unwrap().insert(id, tx);
+            if self.app.emit("hostkey-prompt", HostKeyRequest { id, info }).is_err() {
+                return false;
+            }
+            // No answer within 2 minutes means "no".
+            let ok = matches!(tokio::time::timeout(Duration::from_secs(120), rx).await, Ok(Ok(true)));
+            self.pending.lock().unwrap().remove(&id);
+            ok
+        })
+    }
+}
+
+#[derive(Default)]
+struct Registry {
+    sessions: HashMap<String, SshSession>,
+    terminals: HashMap<u64, TerminalInput>,
+    monitors: HashMap<String, MonitorHandle>,
+    /// tunnel id → (server id, running tunnel). Dropping a Tunnel stops it.
+    tunnels: HashMap<u64, (String, ssh_core::tunnel::Tunnel)>,
+}
+
+pub(crate) struct AppState {
+    reg: Mutex<Registry>,
+    prompt: Arc<UiHostKeyPrompt>,
+    next_term: AtomicU64,
+}
+
+pub(crate) fn session(state: &AppState, server_id: &str) -> CmdResult<SshSession> {
+    state.reg.lock().unwrap().sessions.get(server_id).cloned().ok_or_else(|| "not connected".to_string())
+}
+
+// ------------------------------------------------------------------ connect
+
+#[tauri::command]
+async fn ssh_connect(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    server_id: String,
+    opts: ConnectOptions,
+    via: Option<String>,
+) -> CmdResult<String> {
+    if let Some(s) = state.reg.lock().unwrap().sessions.get(&server_id) {
+        if !s.is_closed() {
+            return Ok(s.label().to_string());
+        }
+    }
+    let kh = app.path().app_data_dir().map_err(|e| e.to_string())?.join("known_hosts");
+    // A jump host must already be connected (the UI connects it first).
+    let jump = match via {
+        None => None,
+        Some(id) => match state.reg.lock().unwrap().sessions.get(&id) {
+            Some(j) if !j.is_closed() => Some(j.clone()),
+            _ => return Err("the jump server is not connected".into()),
+        },
+    };
+    let s = SshSession::connect_via(&opts, kh, state.prompt.clone(), jump.as_ref()).await.map_err(|e| e.to_string())?;
+    let label = s.label().to_string();
+    state.reg.lock().unwrap().sessions.insert(server_id, s);
+    Ok(label)
+}
+
+#[tauri::command]
+async fn ssh_disconnect(state: State<'_, AppState>, server_id: String) -> CmdResult<()> {
+    let s = {
+        let mut reg = state.reg.lock().unwrap();
+        reg.monitors.remove(&server_id);
+        reg.tunnels.retain(|_, (sid, _)| sid != &server_id);
+        reg.sessions.remove(&server_id)
+    };
+    if let Some(s) = s {
+        let _ = s.disconnect().await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn hostkey_answer(state: State<'_, AppState>, id: u64, accept: bool) {
+    if let Some(tx) = state.prompt.pending.lock().unwrap().remove(&id) {
+        let _ = tx.send(accept);
+    }
+}
+
+// ----------------------------------------------------------------- terminal
+
+/// Output is streamed as raw bytes (ArrayBuffer in JS), not JSON.
+#[tauri::command]
+async fn terminal_open(
+    state: State<'_, AppState>,
+    server_id: String,
+    cols: u32,
+    rows: u32,
+    on_output: Channel<InvokeResponseBody>,
+) -> CmdResult<u64> {
+    let s = session(&state, &server_id)?;
+    let mut term = s.open_terminal(cols, rows).await.map_err(|e| e.to_string())?;
+    let id = state.next_term.fetch_add(1, Ordering::Relaxed);
+    state.reg.lock().unwrap().terminals.insert(id, term.input.clone());
+    tokio::spawn(async move {
+        while let Some(ev) = term.events.recv().await {
+            let body = match ev {
+                TerminalEvent::Output(bytes) => InvokeResponseBody::Raw(bytes),
+                TerminalEvent::Exit(code) => InvokeResponseBody::Json(format!("{{\"exit\":{}}}", code.map_or("null".into(), |c| c.to_string()))),
+            };
+            if on_output.send(body).is_err() {
+                break;
+            }
+        }
+    });
+    Ok(id)
+}
+
+#[tauri::command]
+async fn terminal_write(state: State<'_, AppState>, id: u64, data: String) -> CmdResult<()> {
+    let t = state.reg.lock().unwrap().terminals.get(&id).cloned().ok_or("no such terminal")?;
+    t.write(data.as_bytes()).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn terminal_resize(state: State<'_, AppState>, id: u64, cols: u32, rows: u32) -> CmdResult<()> {
+    let t = state.reg.lock().unwrap().terminals.get(&id).cloned().ok_or("no such terminal")?;
+    t.resize(cols, rows).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn terminal_close(state: State<'_, AppState>, id: u64) -> CmdResult<()> {
+    let t = state.reg.lock().unwrap().terminals.remove(&id);
+    if let Some(t) = t {
+        let _ = t.close().await;
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------ monitor
+
+// `async` so it runs on Tauri's Tokio runtime (the monitor spawns a task);
+// a sync command would run on the GUI thread, which has no runtime.
+#[tauri::command]
+async fn monitor_start(state: State<'_, AppState>, server_id: String, mode: PollMode, on_event: Channel<MonitorEvent>) -> CmdResult<()> {
+    let s = session(&state, &server_id)?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let handle = spawn_monitor(s, MonitorConfig::default(), mode, tx);
+    // Replacing an existing handle drops (and stops) the old monitor.
+    state.reg.lock().unwrap().monitors.insert(server_id, handle);
+    tokio::spawn(async move {
+        while let Some(ev) = rx.recv().await {
+            if on_event.send(ev).is_err() {
+                break;
+            }
+        }
+    });
+    Ok(())
+}
+
+/// Called by the UI on tab switches and window visibility changes.
+#[tauri::command]
+fn monitor_mode(state: State<'_, AppState>, server_id: String, mode: PollMode) {
+    if let Some(m) = state.reg.lock().unwrap().monitors.get(&server_id) {
+        m.set_mode(mode);
+    }
+}
+
+#[tauri::command]
+fn monitor_stop(state: State<'_, AppState>, server_id: String) {
+    state.reg.lock().unwrap().monitors.remove(&server_id);
+}
+
+// ------------------------------------------------------------------ tunnels
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TunnelEntry {
+    id: u64,
+    status: ssh_core::tunnel::TunnelStatus,
+}
+
+#[tauri::command]
+async fn tunnel_start(state: State<'_, AppState>, server_id: String, spec: ssh_core::tunnel::TunnelSpec) -> CmdResult<TunnelEntry> {
+    let s = session(&state, &server_id)?;
+    let t = s.forward_local(spec).await.map_err(|e| e.to_string())?;
+    let id = state.next_term.fetch_add(1, Ordering::Relaxed);
+    let status = t.status();
+    state.reg.lock().unwrap().tunnels.insert(id, (server_id, t));
+    Ok(TunnelEntry { id, status })
+}
+
+#[tauri::command]
+fn tunnel_stop(state: State<'_, AppState>, id: u64) {
+    state.reg.lock().unwrap().tunnels.remove(&id);
+}
+
+/// Local-only bookkeeping: polling this costs the server nothing.
+#[tauri::command]
+fn tunnel_list(state: State<'_, AppState>, server_id: String) -> Vec<TunnelEntry> {
+    let reg = state.reg.lock().unwrap();
+    let mut v: Vec<TunnelEntry> = reg
+        .tunnels
+        .iter()
+        .filter(|(_, (sid, _))| sid == &server_id)
+        .map(|(id, (_, t))| TunnelEntry { id: *id, status: t.status() })
+        .collect();
+    v.sort_by_key(|t| t.id);
+    v
+}
+
+// ---------------------------------------------------------------------- app
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            app.manage(AppState {
+                reg: Mutex::new(Registry::default()),
+                prompt: Arc::new(UiHostKeyPrompt {
+                    app: app.handle().clone(),
+                    next: AtomicU64::new(1),
+                    pending: Mutex::new(HashMap::new()),
+                }),
+                next_term: AtomicU64::new(1),
+            });
+            Ok(())
+        })
+        // Native minimize detection. The webview's `visibilitychange` is not
+        // reliable on every platform, and a missed pause means needless polling.
+        .on_window_event(|window, event| {
+            if matches!(event, WindowEvent::Resized(_) | WindowEvent::Focused(_)) {
+                let hidden = window.is_minimized().unwrap_or(false) || !window.is_visible().unwrap_or(true);
+                let _ = window.emit("window-hidden", hidden);
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            ssh_connect,
+            ssh_disconnect,
+            hostkey_answer,
+            terminal_open,
+            terminal_write,
+            terminal_resize,
+            terminal_close,
+            monitor_start,
+            monitor_mode,
+            monitor_stop,
+            servers::servers_load,
+            servers::servers_save,
+            secrets::secrets_available,
+            secrets::secret_get,
+            secrets::secret_set,
+            secrets::secret_delete,
+            files::files_list,
+            files::files_is_dir,
+            files::files_mkdir,
+            files::files_rename,
+            files::files_remove,
+            files::files_read_text,
+            files::files_write_text,
+            files::files_download,
+            files::files_upload,
+            files::ssh_config_import,
+            tunnel_start,
+            tunnel_stop,
+            tunnel_list,
+            sysinfo::sysinfo_inventory,
+            sysinfo::sysinfo_interfaces,
+            sysinfo::sysinfo_processes,
+            sysinfo::sysinfo_kill,
+            sysinfo::sysinfo_services,
+            sysinfo::sysinfo_service_status,
+            docker::docker_status,
+            docker::docker_containers,
+            docker::docker_stats,
+            docker::docker_action,
+            docker::docker_inspect,
+            docker::docker_logs,
+            docker::docker_logs_follow,
+            docker::docker_stream_stop,
+            docker::docker_logs_download,
+            docker::docker_images,
+            docker::docker_image_remove,
+            docker::docker_image_prune,
+            docker::docker_df,
+            docker::docker_volumes,
+            docker::docker_networks,
+            docker::docker_compose,
+            logs::logs_discover,
+            logs::logs_stat,
+            logs::logs_tail,
+            logs::logs_follow,
+            logs::logs_journal_units,
+            logs::logs_journal_view,
+            logs::logs_journal_follow,
+            logs::logs_stream_stop,
+            logs::logs_download,
+            cron::cron_load,
+            cron::cron_save,
+            cron::cron_preview,
+            cron::cron_run,
+            cron::cron_timers,
+            alerts::alerts_load,
+            alerts::alerts_save,
+            alerts::alerts_server_install,
+            alerts::alerts_server_uninstall,
+            alerts::alerts_server_status,
+            alerts::alerts_server_test,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running nanoCtl");
+}
