@@ -4,6 +4,7 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 import { api, errorText } from "../api";
+import { copyText, pasteText } from "../clipboard";
 import { usePrefs } from "../settings";
 
 const darkTheme = {
@@ -38,12 +39,18 @@ const KEYS: [string, string][] = [
   ["Home", "\x1b[H"], ["End", "\x1b[F"], ["PgUp", "\x1b[5~"], ["PgDn", "\x1b[6~"], ["|", "|"], ["~", "~"], ["/", "/"], ["-", "-"],
 ];
 const isTouch = typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches;
+const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
 /** Ctrl+letter → control byte (Ctrl+C = 0x03 …). */
 const ctrlOf = (d: string) => {
   const c = d.toUpperCase().charCodeAt(0);
   return d.length === 1 && c >= 64 && c <= 95 ? String.fromCharCode(c - 64) : d;
 };
+
+/** Pastes the clipboard as if typed; xterm wraps it in bracketed-paste markers when the app asked for that. */
+function pasteInto(term: Terminal) {
+  pasteText().then((t) => t && term.paste(t), () => {});
+}
 
 /** One interactive shell: a PTY channel on the server's shared SSH connection. */
 /** `initialInput` is typed into the shell once it opens (e.g. "docker exec -it … sh\n"). */
@@ -58,6 +65,8 @@ export function TerminalView({ serverId, visible, initialInput, persist, styled 
   const termRef = useRef<Terminal | null>(null);
   const ctrlRef = useRef(false);
   const [ctrl, setCtrl] = useState(false);
+  /** Right-click menu position (Copy / Paste / Select all / Clear). */
+  const [menu, setMenu] = useState<{ x: number; y: number; sel: boolean } | null>(null);
   const setCtrlBoth = (v: boolean) => ((ctrlRef.current = v), setCtrl(v));
 
   useEffect(() => {
@@ -68,9 +77,26 @@ export function TerminalView({ serverId, visible, initialInput, persist, styled 
       scrollback: 10000,
       theme: termTheme(usePrefs.getState().resolved),
     });
-    // Zoom: Ctrl + / Ctrl − / Ctrl 0 (and Ctrl + wheel). Shared by all terminals, remembered.
+    // Copy: Ctrl+Shift+C (Cmd+C on macOS), or plain Ctrl+C while text is selected
+    // (like Windows Terminal; without a selection Ctrl+C still interrupts).
+    // Paste: Ctrl+Shift+V (Cmd+V on macOS), Shift+Insert, or the right-click menu.
+    // Plain Ctrl+V is left to the shell/vim (visual block, literal next).
     term.attachCustomKeyEventHandler((ev) => {
-      if (ev.type !== "keydown" || !ev.ctrlKey || ev.altKey || ev.metaKey) return true;
+      if (ev.type !== "keydown") return true;
+      const ctrlShift = ev.ctrlKey && ev.shiftKey && !ev.altKey && !ev.metaKey;
+      const cmd = isMac && ev.metaKey && !ev.ctrlKey && !ev.altKey;
+      if (ev.code === "KeyC" && (ctrlShift || cmd || (ev.ctrlKey && !ev.shiftKey && !ev.altKey && !ev.metaKey && term.hasSelection()))) {
+        ev.preventDefault();
+        if (term.hasSelection()) copyText(term.getSelection()).then(() => term.clearSelection(), () => {});
+        return false;
+      }
+      if ((ev.code === "KeyV" && (ctrlShift || cmd)) || (ev.code === "Insert" && ev.shiftKey && !ev.ctrlKey)) {
+        ev.preventDefault();
+        pasteInto(term);
+        return false;
+      }
+      // Zoom: Ctrl + / Ctrl − / Ctrl 0 (and Ctrl + wheel). Shared by all terminals, remembered.
+      if (!ev.ctrlKey || ev.altKey || ev.metaKey) return true;
       const zoom = usePrefs.getState().zoomTerminal;
       if (ev.key === "=" || ev.key === "+") return zoom(1), ev.preventDefault(), false;
       if (ev.key === "-" || ev.key === "_") return zoom(-1), ev.preventDefault(), false;
@@ -84,6 +110,11 @@ export function TerminalView({ serverId, visible, initialInput, persist, styled 
     };
     const hostEl = host.current!;
     hostEl.addEventListener("wheel", onWheel, { passive: false, capture: true });
+    const onContext = (ev: MouseEvent) => {
+      ev.preventDefault();
+      setMenu({ x: ev.clientX, y: ev.clientY, sel: term.hasSelection() });
+    };
+    hostEl.addEventListener("contextmenu", onContext);
     const fit = new FitAddon();
     fitRef.current = fit;
     term.loadAddon(fit);
@@ -110,7 +141,17 @@ export function TerminalView({ serverId, visible, initialInput, persist, styled 
           if (initialInput) api.writeTerminal(tid, initialInput);
         }
       })
-      .catch((e) => term.write(`\x1b[31m${errorText(e)}\x1b[0m\r\n`));
+      .catch((e) => {
+        const msg = errorText(e);
+        term.write(`\x1b[31m${msg}\x1b[0m\r\n`);
+        // OpenSSH allows MaxSessions (default 10) channels per connection; all tabs,
+        // the monitor and open views share one connection.
+        if (/ConnectFailed|open channel/i.test(msg))
+          term.write(
+            "\x1b[2mThe server refused another session on this connection. OpenSSH allows 10 per connection by default\r\n" +
+              "(sshd_config MaxSessions); every shell tab and open view uses one. Close a tab, or raise MaxSessions.\x1b[0m\r\n",
+          );
+      });
 
     termRef.current = term;
     const onData = term.onData((d) => {
@@ -133,6 +174,7 @@ export function TerminalView({ serverId, visible, initialInput, persist, styled 
     return () => {
       disposed = true;
       hostEl.removeEventListener("wheel", onWheel, { capture: true });
+      hostEl.removeEventListener("contextmenu", onContext);
       ro.disconnect();
       onData.dispose();
       onResize.dispose();
@@ -163,6 +205,30 @@ export function TerminalView({ serverId, visible, initialInput, persist, styled 
       });
   }, [visible]);
 
+  // Close the right-click menu on any outside click, Escape, or when the tab is hidden.
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
+    window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("blur", close);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("blur", close);
+    };
+  }, [menu]);
+  useEffect(() => void (!visible && setMenu(null)), [visible]);
+
+  const menuAction = (f: (t: Terminal) => void) => (e: React.MouseEvent) => {
+    e.preventDefault();
+    setMenu(null);
+    const t = termRef.current;
+    if (t) (f(t), t.focus());
+  };
+  const shortcut = (k: string) => (isMac ? `⌘${k}` : `Ctrl+Shift+${k}`);
+
   const send = (seq: string) => {
     if (idRef.current != null) api.writeTerminal(idRef.current, seq);
     termRef.current?.focus();
@@ -171,12 +237,24 @@ export function TerminalView({ serverId, visible, initialInput, persist, styled 
   return (
     <>
       <div className="terminal-host" ref={host} style={{ display: visible ? "block" : "none" }} />
+      {menu && (
+        <div className="term-menu" style={{ left: menu.x, top: menu.y }} onMouseDown={(e) => e.stopPropagation()} role="menu">
+          <button disabled={!menu.sel} onClick={menuAction((t) => copyText(t.getSelection()).then(() => t.clearSelection(), () => {}))}>
+            Copy <kbd>{shortcut("C")}</kbd>
+          </button>
+          <button onClick={menuAction((t) => pasteInto(t))}>Paste <kbd>{shortcut("V")}</kbd></button>
+          <hr />
+          <button onClick={menuAction((t) => t.selectAll())}>Select all</button>
+          <button onClick={menuAction((t) => t.clear())}>Clear scrollback</button>
+        </div>
+      )}
       {isTouch && visible && (
         <div className="keybar" onMouseDown={(e) => e.preventDefault() /* keep the keyboard open */}>
           <button className={ctrl ? "on" : ""} onClick={() => (setCtrlBoth(!ctrl), termRef.current?.focus())}>Ctrl</button>
           {KEYS.map(([label, seq]) => (
             <button key={label} onClick={() => send(seq)}>{label}</button>
           ))}
+          <button onClick={() => termRef.current && pasteInto(termRef.current)}>Paste</button>
         </div>
       )}
     </>

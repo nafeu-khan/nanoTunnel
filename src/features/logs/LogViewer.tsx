@@ -3,6 +3,7 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { I } from "../../icons";
 import { errText, FollowEvent, JournalFilter, logsApi, LogSource, PERMISSION_HINT } from "./api";
 import { ago, countLevels, escapeRe, fmtSize, Level, LEVELS, levelOf, loadLevels, saveLevels, splitStamp } from "./util";
+import { copyText } from "../../clipboard";
 
 export type Src = { kind: "file"; source: LogSource } | { kind: "journal" };
 
@@ -23,7 +24,7 @@ const isPermission = (msg: string) => /permission denied|insufficient permission
 export function PermissionHint() {
   const [copied, setCopied] = useState(false);
   const copy = () => {
-    navigator.clipboard?.writeText(PERMISSION_HINT).then(() => setCopied(true), () => {});
+    copyText(PERMISSION_HINT).then(() => setCopied(true), () => {});
   };
   return (
     <div className="lg-hint">

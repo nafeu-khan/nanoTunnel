@@ -9,6 +9,7 @@ import { ImagesTab } from "./Images";
 import { ComposeTab } from "./Compose";
 import { VolNetTab } from "./VolNet";
 import "./docker.css";
+import { copyText } from "../../clipboard";
 
 type Tab = "containers" | "stats" | "images" | "compose" | "volnet";
 const TABS: [Tab, string, string][] = [
@@ -182,7 +183,7 @@ function CopyCmd({ cmd }: { cmd: string }) {
       <code>{cmd}</code>
       <button
         className="link"
-        onClick={() => navigator.clipboard?.writeText(cmd).then(() => setDone(true), () => {})}
+        onClick={() => copyText(cmd).then(() => setDone(true), () => {})}
         title="Copy to clipboard"
       >
         <I n={done ? "check" : "fileText"} /> {done ? "copied" : "copy"}

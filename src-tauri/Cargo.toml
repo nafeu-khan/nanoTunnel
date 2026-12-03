@@ -21,6 +21,7 @@ ssh-core.workspace = true
 metrics-core.workspace = true
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
+tauri-plugin-clipboard-manager = "2"
 
 # OS credential store: macOS Keychain, Windows Credential Manager, Linux Secret Service.
 # Not on mobile yet: there the app asks for the password on each connect.

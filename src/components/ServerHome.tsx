@@ -20,11 +20,13 @@ function forgetLocal(serverId: string) {
  * ~/.nanotunnel. Here the user opts in (persistent sessions, styled shell), updates,
  * or removes all of it in one go. Nothing is written without a click here.
  */
-export function ServerHomeDialog({ server, focus, onClose }: {
+export function ServerHomeDialog({ server, focus, onClose, onApplied }: {
   server: ServerProfile;
   /** Which part the user came for; that section is shown first and highlighted. */
   focus?: "sessions" | "look";
   onClose: () => void;
+  /** After the look changed (or nanoTunnel was removed): lets the open terminal tabs switch over. */
+  onApplied?: (styled: boolean) => void;
 }) {
   const upsert = useStore((s) => s.upsert);
   const [status, setStatus] = useState<NtHomeStatus | null>(null);
@@ -54,13 +56,15 @@ export function ServerHomeDialog({ server, focus, onClose }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [server.id]);
 
-  const run = async (label: string, f: () => Promise<unknown>, after?: string) => {
+  const run = async (label: string, f: () => Promise<unknown>, after?: string): Promise<boolean> => {
+    let ok = false;
     setBusy(label);
     setErr("");
     setDone("");
     setProgress(null);
     try {
       await f();
+      ok = true;
       if (after) setDone(after);
     } catch (e) {
       setErr(errorText(e));
@@ -68,6 +72,7 @@ export function ServerHomeDialog({ server, focus, onClose }: {
     setBusy(null);
     setProgress(null);
     await refresh();
+    return ok;
   };
   const install = (components: ("keeper" | "shell")[], config: ShellConfig | null) => {
     const ch = new Channel<InstallProgress>();
@@ -80,13 +85,15 @@ export function ServerHomeDialog({ server, focus, onClose }: {
     run("Installing persistent sessions…", () => install(["keeper"], null),
       "Persistent sessions are ready. Use Sessions in the terminal tab bar.");
 
-  const applyLook = () =>
-    run("Applying shell look…", async () => {
-      const styled = cfg.style === "styled";
+  const applyLook = async () => {
+    const styled = cfg.style === "styled";
+    const ok = await run("Applying shell look…", async () => {
       if (styled && !status?.shell) await install(["shell"], cfg);
       else if (status?.installed) await api.nthomeConfigure(server.id, cfg);
       await setStyled(styled);
-    }, cfg.style === "styled" ? "Done. New shells open with the styled look." : "Done. New shells open your normal login shell.");
+    }, styled ? "Done. The styled look is on." : "Done. Shells use your normal login shell again.");
+    if (ok) onApplied?.(styled);
+  };
 
   const update = () => {
     const parts: ("keeper" | "shell")[] = [];
@@ -106,11 +113,12 @@ export function ServerHomeDialog({ server, focus, onClose }: {
       `\n\nYour own files and dotfiles are not touched.`,
       { ok: "Remove" },
     ))) return;
-    run("Removing…", async () => {
+    const ok = await run("Removing…", async () => {
       await api.nthomeRemove(server.id);
       await setStyled(false);
       forgetLocal(server.id);
     }, `Removed. ${server.name} has no nanoTunnel files left.`);
+    if (ok) onApplied?.(false);
   };
 
   const unsupported = status && !status.supported;
@@ -182,7 +190,7 @@ export function ServerHomeDialog({ server, focus, onClose }: {
           {cfg.style === "styled" && !status?.shell ? <><I n="import" /> Set up styled shell</> : "Apply"}
         </button>
       </div>
-      <p className="hint">Applies to shells opened from now on; open tabs keep their current shell.</p>
+      <p className="hint">Open shells switch over when you apply (they restart; you're asked first). Persistent sessions keep the shell they started with.</p>
     </section>
   );
 

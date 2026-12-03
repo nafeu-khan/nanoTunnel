@@ -29,14 +29,15 @@ function TerminalTabs({ serverId, visible }: { serverId: string; visible: boolea
   const server = useStore((s) => s.servers.find((x) => x.id === serverId));
   const [home, setHome] = useState<"sessions" | "look" | null>(null);
   // `persist`: the tab runs inside that kept session (nt-keeper, tmux or screen) on the server.
-  // `styled` is fixed per tab when it opens, so changing the look only affects new tabs.
-  type Tab = { n: number; persist?: string; styled?: boolean };
-  const [tabs, setTabs] = useState<Tab[]>(() => [{ n: 1, styled: server?.styledShell }]);
+  // `styled` is fixed per tab when it opens; changing the look restarts plain tabs (restyle).
+  // `label` stays the same when a tab is restarted with a new look (its key `n` changes).
+  type Tab = { n: number; label: number; persist?: string; styled?: boolean };
+  const [tabs, setTabs] = useState<Tab[]>(() => [{ n: 1, label: 1, styled: server?.styledShell }]);
   const [active, setActive] = useState(1);
   const counter = useRef(1);
   const add = (persist?: string) => {
     const n = ++counter.current;
-    setTabs((ts) => [...ts, { n, persist, styled: server?.styledShell }]);
+    setTabs((ts) => [...ts, { n, label: n, persist, styled: server?.styledShell }]);
     setActive(n);
   };
   /** Reattach: switch to the tab if that session is already open here, else open one. */
@@ -53,17 +54,46 @@ function TerminalTabs({ serverId, visible }: { serverId: string; visible: boolea
     if (active === t && rest.length) setActive(rest[rest.length - 1].n);
   };
   const openNames = tabs.flatMap((t) => (t.persist ? [t.persist] : []));
+  // Keep the active tab in view when it changes (new tab, reattach, switching).
+  const strip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    strip.current?.querySelector<HTMLElement>("[data-active]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [active, tabs.length]);
+  /**
+   * The shell look changed: restart the plain shells with it (a new key remounts the
+   * terminal: old channel closed, new one opened). Persistent sessions are left alone,
+   * their shell keeps running on the server with the look it started with.
+   */
+  const restyle = async (styled: boolean) => {
+    const plain = tabs.filter((t) => !t.persist);
+    if (!plain.length) return;
+    if (!(await ask(
+      `Apply the new look to the ${plain.length} open shell${plain.length > 1 ? "s" : ""} now?\n\n` +
+        "They restart, so anything running in them stops. Persistent sessions keep running unchanged.",
+      { ok: "Restart shells" },
+    ))) return;
+    const renum = new Map<number, number>();
+    for (const t of plain) renum.set(t.n, ++counter.current);
+    setTabs((ts) => ts.map((t) => (renum.has(t.n) ? { ...t, n: renum.get(t.n)!, styled } : t)));
+    setActive((a) => renum.get(a) ?? a);
+  };
   return (
     <div className="term-tabs" style={{ display: visible ? "flex" : "none" }}>
       <div className="tabbar">
+        {/* Tabs shrink, then scroll sideways; the tools on the right always stay reachable. */}
+        <div className="tab-strip" ref={strip} onWheel={(e) => {
+          if (strip.current && Math.abs(e.deltaY) > Math.abs(e.deltaX)) strip.current.scrollLeft += e.deltaY;
+        }}>
         {tabs.map((t) => (
-          <button key={t.n} className={`tab ${t.n === active ? "active" : ""} ${t.persist ? "persistent" : ""}`} onClick={() => setActive(t.n)}
+          <button key={t.n} data-active={t.n === active || undefined} className={`tab ${t.n === active ? "active" : ""} ${t.persist ? "persistent" : ""}`} onClick={() => setActive(t.n)}
             title={t.persist ? `Persistent session "${t.persist}" on the server: keeps running after you close this tab, disconnect or quit` : undefined}>
-            <I n={t.persist ? "pin" : "terminal"} /> {t.persist ?? `shell ${t.n}`}
+            <I n={t.persist ? "pin" : "terminal"} /> <span className="tab-label">{t.persist ?? `shell ${t.label}`}</span>
             <span className="x" title={t.persist ? "Detach (keeps running on the server)" : "Close"}
               onClick={(e) => (e.stopPropagation(), close(t.n))}><I n="close" /></span>
           </button>
         ))}
+        </div>
+        <div className="tab-tools">
         <button className="tab add" onClick={() => add()} title="New shell on the same connection"><I n="plus" /></button>
         <PersistMenu serverId={serverId} openNames={openNames} onAttach={(name) => attach([name])} onSetup={() => setHome("sessions")} />
         <button className="tab persist-btn" onClick={() => setHome("look")}
@@ -71,12 +101,13 @@ function TerminalTabs({ serverId, visible }: { serverId: string; visible: boolea
           <I n="brush" /> <span className="vl">Look</span>
         </button>
         <TermZoom />
+        </div>
       </div>
       <PersistBanner serverId={serverId} openNames={openNames} onAttach={attach} />
       {tabs.map((t) => (
         <TerminalView key={t.n} serverId={serverId} visible={visible && t.n === active} persist={t.persist} styled={t.styled} />
       ))}
-      {home && server && <ServerHomeDialog server={server} focus={home} onClose={() => setHome(null)} />}
+      {home && server && <ServerHomeDialog server={server} focus={home} onClose={() => setHome(null)} onApplied={restyle} />}
       {!tabs.length && <div className="empty">No shells open. <button onClick={() => add()}>Open one</button></div>}
     </div>
   );
