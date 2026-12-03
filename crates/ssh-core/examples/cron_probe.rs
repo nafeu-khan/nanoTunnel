@@ -26,7 +26,7 @@ case "$1" in
 esac
 EOF
 chmod +x ~/.ops-fakebin/crontab; rm -f ~/.ops-fakecrontab; sed -i '/ops-cron-probe/d' ~/.bashrc; sed -i '1i export PATH=$HOME/.ops-fakebin:$PATH # ops-cron-probe' ~/.bashrc"#;
-const UNFAKE: &str = "sed -i '/ops-cron-probe/d' ~/.bashrc; rm -rf ~/.ops-fakebin ~/.ops-fakecrontab ~/.ops/crontab.bak.*; rmdir ~/.ops 2>/dev/null; true";
+const UNFAKE: &str = "sed -i '/ops-cron-probe/d' ~/.bashrc; rm -rf ~/.ops-fakebin ~/.ops-fakecrontab ~/.nanotunnel/cron-backups/crontab.bak.*; rmdir ~/.nanotunnel/cron-backups ~/.nanotunnel 2>/dev/null; true";
 
 fn spec(name: Option<&str>, s: &str, c: &str) -> JobSpec {
     JobSpec { name: name.map(String::from), schedule: s.into(), command: c.into(), paused: false }
@@ -90,10 +90,10 @@ async fn run(s: &SshSession) -> Result<(), Box<dyn std::error::Error>> {
     check!(u.parsed.jobs.iter().filter(|j| j.command == "echo hello").count() == 1, "delete");
 
     // Backups
-    let (_, ls) = s.exec_capture("sh -c 'stat -c %a ~/.ops; ls ~/.ops | grep -c crontab.bak'").await?;
+    let (_, ls) = s.exec_capture("sh -c 'stat -c %a ~/.nanotunnel/cron-backups; ls ~/.nanotunnel/cron-backups | grep -c crontab.bak'").await?;
     let ls = String::from_utf8_lossy(&ls);
     println!("  backups: {}", ls.replace('\n', " "));
-    check!(ls.starts_with("700"), "~/.ops is mode 700");
+    check!(ls.starts_with("700"), "~/.nanotunnel/cron-backups is mode 700");
 
     // Run now (with % → stdin) and env from the crontab
     let env = vec![ssh_core::cron::EnvVar { name: "FOO".into(), value: "it's set".into() }];

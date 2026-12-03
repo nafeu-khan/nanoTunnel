@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/metrics-core", "crates/ssh-core", "src-tauri"]
+members = ["crates/metrics-core", "crates/ssh-core", "crates/nt-keeper", "src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,3 +14,12 @@ serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "fs", "net"] }
 tracing = "0.1"
+
+# nt-keeper (server-side session keeper): smallest static binary. `cargo build --profile keeper`.
+[profile.keeper]
+inherits = "release"
+opt-level = "z"
+lto = true
+strip = true
+panic = "abort"
+codegen-units = 1

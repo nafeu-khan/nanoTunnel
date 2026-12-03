@@ -13,7 +13,8 @@ from one codebase (Tauri 2 + Rust + React).
 
 ```
 crates/metrics-core   /proc parsers + client-side rate math (no deps, unit-tested)
-crates/ssh-core       russh session manager: terminals, SFTP, monitor tiers, system/docker/logs/cron/alerts
+crates/ssh-core       russh session manager: terminals, SFTP, monitor tiers, system/docker/logs/cron/alerts, ~/.nanotunnel
+crates/nt-keeper      nanoTunnel's own session keeper (static musl binary placed in ~/.nanotunnel on servers, opt-in)
 src-tauri/            thin Tauri IPC layer (commands, host-key prompt, window events, alerts.json)
 src/                  React UI: server list, xterm.js terminals, dashboard; src/features/ = newer views
 dev/sshd/             throwaway OpenSSH containers for testing
@@ -66,6 +67,7 @@ Caches live in `.cache/` and `target/` inside the project.
 ```bash
 dev/run.sh npm ci
 dev/run.sh cargo test -p metrics-core -p ssh-core
+dev/build-keeper.sh                                             # nt-keeper binaries (before building the app)
 dev/run.sh npm run tauri build -- --bundles deb,rpm,appimage   # Linux installers
 dev/test-installers.sh                                          # install them in clean containers + screenshot
 dev/sshd/run.sh                                                 # test SSH servers on :2222 / :2223
@@ -92,10 +94,15 @@ Windows and macOS installers cannot be built on Linux: push a `v*` tag and
 * Passwords and key passphrases are stored only if you tick "Remember", and then only in the OS
   keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service; not on Android yet).
   Otherwise they are asked at connect time. `servers.json` holds no secrets.
-* Tauri capabilities are limited to `core:default`, dialog open/save and `notification:default`, plus the app's own commands.
-* Writes to servers happen only when you ask: Cron view edits (old crontab backed up to `~/.ops/crontab.bak.*`)
-  and the opt-in "On server" alert mode (`~/.ops/alert.sh`, `alert.conf` with your webhook/bot tokens, one
-  `# ops-alert` crontab line). Alert channel secrets are also kept locally in `alerts.json` (mode 0600), not the keychain.
+* Tauri capabilities are limited to `core:default`, dialog open/save/message and `notification:default`, plus the app's own commands.
+* Writes to servers happen only when you ask, and everything nanoTunnel places on a server lives under
+  `~/.nanotunnel` (0700): Cron view edits (old crontab backed up to `~/.nanotunnel/cron-backups/crontab.bak.*`),
+  the opt-in "On server" alert mode (`~/.nanotunnel/alerts/alert.sh`, `alert.conf` with your webhook/bot tokens,
+  one `# nanotunnel-alert` crontab line), and the opt-in persistent sessions (`nt-keeper`) and styled shell
+  (oh-my-zsh + oh-my-posh, downloaded by the app, SHA-256 checked, then uploaded; the server needs no internet).
+  Your own dotfiles are never modified. "Remove nanoTunnel from this server" (terminal tab bar → Look) ends the
+  keeper sessions, removes the alert cron line and deletes `~/.nanotunnel`. Older installs (`~/.ops`, `# ops-alert`)
+  are still recognised and migrated. Alert channel secrets are also kept locally in `alerts.json` (mode 0600), not the keychain.
 
 ## Roadmap
 
@@ -106,6 +113,9 @@ Windows and macOS installers cannot be built on Linux: push a `v*` tag and
 - [x] SFTP file manager: browse, upload/download with progress, rename, delete, mkdir, edit text files
 - [x] Linux installers (.deb/.rpm/.AppImage), release workflow for Windows/macOS/Android
 - [ ] Android: keychain storage, touch-friendly terminal keys, downloads via the Storage Access Framework
+- [x] Persistent shells (nanoTunnel's own keeper `nt-keeper`, no tmux needed; tmux/screen fallback): commands keep running after closing the tab, disconnecting or quitting; reattach on reconnect
+- [x] Styled shell (opt-in): zsh + oh-my-zsh + oh-my-posh themes (bash fallback), your own rc files still loaded
+- [x] One-click removal of everything in `~/.nanotunnel`
 - [x] Dashboard "Usage by program" (Task-Manager style: containers / services / programs → processes), sampled only while open; compact network list
 - [x] Port forwarding (local, like `ssh -L`), saved per server, live traffic counters
 - [x] SSH agent login (ssh-agent, Windows OpenSSH agent, Pageant) and jump hosts (like `ssh -J`)

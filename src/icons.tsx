@@ -13,7 +13,7 @@ export const NF = {
   file: g(0xf016), fileText: g(0xf0f6), fileCode: g(0xf1c9), fileArchive: g(0xf1c6), fileImage: g(0xf1c5),
   filePdf: g(0xf1c1), fileAudio: g(0xf1c7), fileVideo: g(0xf1c8), question: g(0xf128), docker: g(0xf308),
   python: g(0xe73c), bell: g(0xf0f3), cog: g(0xf013), rust: g(0xe7a8), js: g(0xe74e), shell: g(0xf489), git: g(0xf1d3), check: g(0xf00c),
-  chevRight: g(0xf054), chevDown: g(0xf078), pin: g(0xf08d),
+  chevRight: g(0xf054), chevDown: g(0xf078), pin: g(0xf08d), brush: g(0xf1fc), home: g(0xf015),
 };
 export type IconName = keyof typeof NF;
 

@@ -6,6 +6,7 @@ import { useAlerts } from "./alertsStore";
 import { testLocalNotification } from "./engine";
 import { G, HistoryList, ModeSwitch, RulesTable } from "./parts";
 import "./alerts.css";
+import { ask } from "../../ask";
 
 function Secret({ label, value, onChange, placeholder, icon }: { label: string; value: string; onChange: (v: string) => void; placeholder: string; icon: string }) {
   const [show, setShow] = useState(false);
@@ -138,7 +139,7 @@ export function AlertsSettings({ onClose }: { onClose: () => void }) {
             </div>
             <div className="al-callout warn">
               <span className="nf">{G.shield}</span> These URLs and tokens are stored on this computer in <code>alerts.json</code> (owner-only file) and, when you install
-              on a server, in <code>~/.ops/alert.conf</code> (mode 600). Anyone with root on that server can read them.
+              on a server, in <code>~/.nanotunnel/alerts/alert.conf</code> (mode 600). Anyone with root on that server can read them.
             </div>
             <div className="al-row">
               {connected.length ? (
@@ -183,7 +184,7 @@ export function AlertsSettings({ onClose }: { onClose: () => void }) {
           <section>
             <div className="al-row al-spread">
               <h4>History ({a.settings.history.length})</h4>
-              <button className="danger" disabled={!a.settings.history.length} onClick={() => confirm("Clear the whole alert history?") && a.clearHistory()}>
+              <button className="danger" disabled={!a.settings.history.length} onClick={async () => (await ask("Clear the whole alert history?", { ok: "Clear" })) && a.clearHistory()}>
                 <span className="nf">{"\u{f1f8}"}</span> Clear
               </button>
             </div>

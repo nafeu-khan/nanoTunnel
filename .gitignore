@@ -4,3 +4,6 @@ dist/
 tsconfig.tsbuildinfo
 src-tauri/gen/schemas/
 .cache/
+
+# personal shell setup used as the reference for the styled shell (not part of the app)
+posh-zsh/

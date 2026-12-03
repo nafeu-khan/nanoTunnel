@@ -1,0 +1,42 @@
+# nanoTunnel styled zsh (~/.nanotunnel/shell/zsh/.zshrc). Managed file: the
+# nanoTunnel app rewrites it on update. Nothing here writes outside ~/.nanotunnel.
+#
+# Order: your own ~/.zshrc first (when "include my rc" is on), so your PATH,
+# aliases, functions and plugins stay; then oh-my-zsh (only if your rc did not
+# load one already); then the oh-my-posh prompt, which replaces whatever prompt
+# your rc set up (an oh-my-zsh theme, powerlevel10k, starship, another posh).
+# Your rc can skip its own prompt setup with: [[ -z $NANOTUNNEL_SHELL ]] && ...
+
+# History: keep using your own file if you have one.
+if [[ -f $HOME/.zsh_history ]]; then
+  HISTFILE=$HOME/.zsh_history
+else
+  HISTFILE=$NT_HOME/shell/zsh_history
+fi
+
+if [[ ${NT_INCLUDE_USER_RC:-1} == 1 ]]; then
+  _nt_source $NT_USER_ZDOTDIR/.zshrc
+fi
+
+# oh-my-zsh: ours, unless your rc already loaded one (then its plugins apply).
+if (( ! ${+functions[omz]} )) && [[ -r $NT_HOME/oh-my-zsh/oh-my-zsh.sh ]]; then
+  ZSH=$NT_HOME/oh-my-zsh
+  ZSH_CUSTOM=$ZSH/custom
+  ZSH_CACHE_DIR=$NT_HOME/cache/oh-my-zsh
+  ZSH_COMPDUMP=$NT_HOME/cache/zcompdump-${HOST%%.*}-$ZSH_VERSION
+  ZSH_THEME=""
+  plugins=(git)
+  DISABLE_AUTO_UPDATE=true
+  DISABLE_UPDATE_PROMPT=true
+  ZSH_DISABLE_COMPFIX=true
+  zstyle ':omz:update' mode disabled
+  source $ZSH/oh-my-zsh.sh
+fi
+
+# Prompt: oh-my-posh with the theme picked in nanoTunnel.
+if [[ -x $NT_HOME/bin/oh-my-posh && -r $NT_HOME/themes/$NT_THEME.omp.json ]]; then
+  (( ${+functions[prompt_powerlevel10k_teardown]} )) && prompt_powerlevel10k_teardown
+  (( ${+functions[starship_precmd]} )) && precmd_functions=(${precmd_functions:#starship_precmd})
+  eval "$($NT_HOME/bin/oh-my-posh init zsh --config $NT_HOME/themes/$NT_THEME.omp.json)"
+fi
+true

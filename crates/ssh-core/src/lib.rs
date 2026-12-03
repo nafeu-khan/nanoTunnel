@@ -8,6 +8,8 @@ pub mod files;
 pub mod hostkey;
 pub mod logs;
 pub mod monitor;
+pub mod nthome;
+pub mod persist;
 pub mod procs;
 mod session;
 pub mod ssh_config;

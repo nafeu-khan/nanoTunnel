@@ -21,6 +21,7 @@ import { useAlerts } from "./alertsStore";
 import { AlertsSettings } from "./AlertsSettings";
 import { G, HistoryList, Led, MODE_LABEL, ModeSwitch, RulesTable } from "./parts";
 import "./alerts.css";
+import { ask } from "../../ask";
 
 const ago = (sec: number) => {
   const d = Math.max(0, Math.round(Date.now() / 1000 - sec));
@@ -99,7 +100,7 @@ export function AlertsView({ server }: { server: ServerProfile }) {
   }, [server.id, connected]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const install = async () => {
-    if (!hasChannel(s.global.channels) && !confirm("No notification channel is configured, so the server can't tell you anything yet. Install anyway?")) return;
+    if (!hasChannel(s.global.channels) && !(await ask("No notification channel is configured, so the server can't tell you anything yet. Install anyway?", { danger: false }))) return;
     setBusy("install");
     setErr(null);
     try {
@@ -114,7 +115,7 @@ export function AlertsView({ server }: { server: ServerProfile }) {
   };
 
   const uninstall = async (asked = false) => {
-    if (!asked && !confirm(`Remove the alert cron job and ~/.ops/alert.* from ${server.name}?`)) return;
+    if (!asked && !(await ask(`Remove the alert cron job and ~/.nanotunnel/alerts/ from ${server.name}?`, { ok: "Remove" }))) return;
     setBusy("uninstall");
     setErr(null);
     try {
@@ -183,11 +184,11 @@ export function AlertsView({ server }: { server: ServerProfile }) {
           <h3>Mode</h3>
           <span className="sub">Global default: {MODE_LABEL[s.global.defaultMode]}</span>
         </header>
-        <ModeSwitch value={per?.mode ?? null} inherit={s.global.defaultMode} onChange={(m) => {
+        <ModeSwitch value={per?.mode ?? null} inherit={s.global.defaultMode} onChange={async (m) => {
           patchServer((p) => ({ ...p, mode: m }));
           // Leaving On server/Both: the cron job (and alert.conf with tokens) would stay behind otherwise.
           if (status?.installed && !modeHasServer(m ?? s.global.defaultMode) &&
-              confirm(`On-server alerts are still installed on ${server.name} (cron job + ~/.ops/alert.conf with your channel tokens).\n\nRemove them from the server now?`))
+              (await ask(`On-server alerts are still installed on ${server.name} (cron job + ~/.nanotunnel/alerts/alert.conf with your channel tokens).\n\nRemove them from the server now?`, { ok: "Remove" })))
             uninstall(true);
         }} />
         <div className="al-notes">
@@ -293,7 +294,7 @@ export function AlertsView({ server }: { server: ServerProfile }) {
               )}
             </b>
             <span>Files</span>
-            <b className="al-dim">~/.ops/alert.sh (700) · alert.conf (600)</b>
+            <b className="al-dim">~/.nanotunnel/alerts/alert.sh (700) · alert.conf (600)</b>
           </div>
 
           <div className="al-actions">
@@ -320,7 +321,7 @@ export function AlertsView({ server }: { server: ServerProfile }) {
             <pre className={`al-testout ${test.ok ? "ok" : "crit"}`}>{test.output.trim() || `(no output, exit ${test.exitCode ?? "?"})`}</pre>
           )}
           <p className="al-foot">
-            <span className="nf c-yellow">{G.shield}</span> Webhook URLs and bot tokens are written to <code>~/.ops/alert.conf</code> (mode 600) on the server, and kept locally in
+            <span className="nf c-yellow">{G.shield}</span> Webhook URLs and bot tokens are written to <code>~/.nanotunnel/alerts/alert.conf</code> (mode 600) on the server, and kept locally in
             the app's <code>alerts.json</code>.
           </p>
         </section>
@@ -332,7 +333,7 @@ export function AlertsView({ server }: { server: ServerProfile }) {
             <span className="nf">{G.history}</span> History <span className="al-dim">({history.length})</span>
           </h3>
           {history.length > 0 && (
-            <button className="link" onClick={() => confirm(`Clear the alert history of ${server.name}?`) && a.clearHistory(server.id)}>
+            <button className="link" onClick={async () => (await ask(`Clear the alert history of ${server.name}?`, { ok: "Clear" })) && a.clearHistory(server.id)}>
               clear
             </button>
           )}

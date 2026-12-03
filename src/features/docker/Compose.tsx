@@ -3,6 +3,7 @@ import { I } from "../../icons";
 import { errorText } from "../../api";
 import { CommandOutput, ComposeAction, Container, dockerApi } from "./api";
 import { glyph, isUp, OutputModal, stateTone } from "./util";
+import { ask } from "../../ask";
 
 interface Project {
   name: string;
@@ -36,7 +37,7 @@ export function ComposeTab({ serverId, containers, reload }: { serverId: string;
   }, [containers]);
 
   const act = async (p: Project, a: ComposeAction) => {
-    if (a === "down" && !confirm(`docker compose down for project "${p.name}"?\n\nThis stops and removes its containers and networks (named volumes are kept).`)) return;
+    if (a === "down" && !(await ask(`docker compose down for project "${p.name}"?\n\nThis stops and removes its containers and networks (named volumes are kept).`, { ok: "Down" }))) return;
     const title = `${p.name}: compose ${a}`;
     const command = `docker compose -p ${p.name} ${a === "up" ? "up -d" : a}`;
     setRun({ title, command, out: null });

@@ -1,0 +1,40 @@
+# nanoTunnel styled bash (~/.nanotunnel/shell/bash/bashrc), started as
+# `bash --rcfile <this> -i`. Managed file: the nanoTunnel app rewrites it on
+# update. Nothing here writes outside ~/.nanotunnel.
+#
+# A --rcfile shell is not a login shell, so the login files are read here the
+# way bash would: /etc/profile, then (when "include my rc" is on) the first of
+# ~/.bash_profile, ~/.bash_login, ~/.profile, plus ~/.bashrc unless that file
+# already reads it. Then the oh-my-posh prompt replaces the prompt they set up.
+# Your rc can skip its own prompt setup with: [ -z "$NANOTUNNEL_SHELL" ] && ...
+: "${NT_HOME:=$HOME/.nanotunnel}"
+
+# History: keep using your own file if you have one.
+if [ -f "$HOME/.bash_history" ]; then
+  HISTFILE=$HOME/.bash_history
+else
+  HISTFILE=$NT_HOME/shell/bash_history
+fi
+
+[ -r /etc/profile ] && . /etc/profile
+
+if [ "${NT_INCLUDE_USER_RC:-1}" = 1 ]; then
+  _nt_rc=1
+  for _nt_p in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+    if [ -r "$_nt_p" ]; then
+      case "$(< "$_nt_p")" in *bashrc*) _nt_rc=0 ;; esac
+      . "$_nt_p"
+      break
+    fi
+  done
+  if [ "$_nt_rc" = 1 ] && [ -r "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi
+  unset _nt_rc _nt_p
+fi
+
+# Prompt: oh-my-posh with the theme picked in nanoTunnel.
+if [ -x "$NT_HOME/bin/oh-my-posh" ] && [ -r "$NT_HOME/themes/$NT_THEME.omp.json" ]; then
+  if [ -n "${PROMPT_COMMAND:-}" ]; then
+    case "$PROMPT_COMMAND" in *starship_precmd*) PROMPT_COMMAND=${PROMPT_COMMAND//starship_precmd/} ;; esac
+  fi
+  eval "$("$NT_HOME/bin/oh-my-posh" init bash --config "$NT_HOME/themes/$NT_THEME.omp.json")"
+fi

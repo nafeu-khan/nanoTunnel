@@ -1,0 +1,22 @@
+# nanoTunnel styled zsh (~/.nanotunnel/shell/zsh/.zshenv). Managed file.
+# zsh reads this instead of ~/.zshenv because ZDOTDIR points here; your own
+# ~/.zshenv is still read (it is environment setup that every zsh runs).
+: ${NT_HOME:=$HOME/.nanotunnel}
+# Debian/Ubuntu's /etc/zsh/zshrc would run compinit a second time.
+skip_global_compinit=1
+# Your own zsh directory: $HOME, or wherever your ~/.zshenv points ZDOTDIR.
+typeset -g NT_ZDOTDIR=$ZDOTDIR NT_USER_ZDOTDIR=$HOME
+if [[ -r $HOME/.zshenv ]]; then
+  ZDOTDIR=$HOME
+  source $HOME/.zshenv
+  [[ -n $ZDOTDIR && $ZDOTDIR != $HOME && $ZDOTDIR != $NT_ZDOTDIR ]] && NT_USER_ZDOTDIR=$ZDOTDIR
+  ZDOTDIR=$NT_ZDOTDIR
+fi
+# _nt_source FILE: source one of your startup files with ZDOTDIR set to your
+# own directory (so it behaves as usual), then point zsh back here.
+_nt_source() {
+  [[ -r $1 ]] || return 0
+  ZDOTDIR=$NT_USER_ZDOTDIR
+  source $1
+  ZDOTDIR=$NT_ZDOTDIR
+}

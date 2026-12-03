@@ -8,8 +8,8 @@
 //! Ops metadata lives in the crontab itself:
 //! - `# ops-name: <name>` directly above a job names it;
 //! - `#ops-paused# <job line>` is a paused job;
-//! - lines ending in `# ops-alert` belong to the Ops Alerts feature: never
-//!   modified here and always preserved byte for byte.
+//! - lines ending in `# nanotunnel-alert` (or the legacy `# ops-alert`) belong
+//!   to the Alerts feature: never modified here and always preserved byte for byte.
 //!
 //! Every line we do not understand is kept verbatim on write.
 
@@ -56,7 +56,9 @@ fn msg(s: impl Into<String>) -> CronError {
 }
 
 pub const PAUSED_PREFIX: &str = "#ops-paused# ";
-pub const ALERT_MARKER: &str = "# ops-alert";
+pub const ALERT_MARKER: &str = crate::alerts::CRON_MARKER;
+/// Marker of alert lines installed by older versions; still treated as managed.
+pub const LEGACY_ALERT_MARKER: &str = crate::alerts::LEGACY_CRON_MARKER;
 pub const NAME_PREFIX: &str = "# ops-name:";
 pub const CHANGED_MSG: &str = "Crontab changed on the server — reload";
 const KEEP_BACKUPS: usize = 10;
@@ -599,7 +601,8 @@ fn split_lines(text: &str) -> Vec<&str> {
 }
 
 fn is_managed(raw: &str) -> bool {
-    raw.trim_end().ends_with(ALERT_MARKER)
+    let t = raw.trim_end();
+    t.ends_with(ALERT_MARKER) || t.ends_with(LEGACY_ALERT_MARKER)
 }
 
 /// Parse a user crontab. `now`/`offset_secs` are the server's clock.
@@ -731,7 +734,7 @@ fn render_job(j: &JobSpec) -> Result<Vec<String>, String> {
     if bad(command) || bad(&j.schedule) || name.is_some_and(bad) {
         return Err("line breaks are not allowed".into());
     }
-    if command.ends_with(ALERT_MARKER) {
+    if is_managed(command) {
         return Err(format!("commands ending in {ALERT_MARKER:?} are reserved for nanoTunnel Alerts"));
     }
     let schedule = j.schedule.trim();
@@ -978,7 +981,7 @@ impl SshSession {
 
     /// Apply `change` to the crontab the UI loaded (`base`). Refused when the
     /// server's crontab no longer equals `base`. Backs up the old content to
-    /// `~/.ops/crontab.bak.<unix-ts>` (newest 10 kept), installs via
+    /// `~/.nanotunnel/cron-backups/crontab.bak.<unix-ts>` (newest 10 kept), installs via
     /// `crontab -`, then returns the re-read crontab.
     pub async fn cron_save(&self, base: &str, change: &CronChange) -> CronResult<UserCrontab> {
         let current = self.cron_read().await?;
@@ -996,15 +999,18 @@ impl SshSession {
     async fn cron_backup(&self, text: &str, now: i64) -> CronResult<()> {
         let sftp = self.sftp().await?;
         let home = sftp.canonicalize(".").await?;
-        let dir = format!("{}/.ops", home.trim_end_matches('/'));
-        match sftp.symlink_metadata(dir.as_str()).await {
-            Ok(md) if md.is_dir() => {}
-            Ok(_) => return Err(msg(format!("{dir} is not a directory; nothing was changed"))),
-            Err(_) => {
-                sftp.create_dir(dir.as_str()).await?;
-                let mut attrs = FileAttributes::empty();
-                attrs.permissions = Some(0o700);
-                sftp.set_metadata(dir.as_str(), attrs).await?;
+        let nt = format!("{}/{}", home.trim_end_matches('/'), crate::nthome::DIR);
+        let dir = format!("{nt}/cron-backups");
+        for d in [&nt, &dir] {
+            match sftp.symlink_metadata(d.as_str()).await {
+                Ok(md) if md.is_dir() => {}
+                Ok(_) => return Err(msg(format!("{d} is not a directory (or is a symlink); nothing was changed"))),
+                Err(_) => {
+                    sftp.create_dir(d.as_str()).await?;
+                    let mut attrs = FileAttributes::empty();
+                    attrs.permissions = Some(0o700);
+                    sftp.set_metadata(d.as_str(), attrs).await?;
+                }
             }
         }
         let list = |sftp: std::sync::Arc<russh_sftp::client::SftpSession>, dir: String| async move {
@@ -1444,6 +1450,9 @@ mod tests {
         assert!(apply_change(SAMPLE, &CronChange::Add { job: spec(None, "* * * * *", "  ") }).is_err());
         assert!(apply_change(SAMPLE, &CronChange::Add { job: spec(None, "* * * * *", "a\nb") }).is_err());
         assert!(apply_change(SAMPLE, &CronChange::Add { job: spec(None, "* * * * *", "x # ops-alert") }).is_err());
+        assert!(apply_change(SAMPLE, &CronChange::Add { job: spec(None, "* * * * *", "x # nanotunnel-alert") }).is_err());
+        let p = parse_crontab("*/5 * * * * $HOME/.nanotunnel/alerts/alert.sh >/dev/null 2>&1 # nanotunnel-alert\n", 0, 0);
+        assert!(p.jobs[0].managed, "current marker is managed");
         assert!(apply_change(SAMPLE, &CronChange::Add { job: spec(None, "* * * * * echo", "x") }).is_err());
         // Adding to an empty crontab / deleting the last job
         assert_eq!(apply_change("", &CronChange::Add { job: spec(None, "@hourly", "date") }).unwrap(), "@hourly date\n");

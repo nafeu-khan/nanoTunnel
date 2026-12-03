@@ -47,7 +47,11 @@ const ctrlOf = (d: string) => {
 
 /** One interactive shell: a PTY channel on the server's shared SSH connection. */
 /** `initialInput` is typed into the shell once it opens (e.g. "docker exec -it … sh\n"). */
-export function TerminalView({ serverId, visible, initialInput }: { serverId: string; visible: boolean; initialInput?: string }) {
+/** `persist` runs the shell inside that kept session (nt-keeper/tmux/screen), so it survives closing the tab. */
+/** `styled` starts the styled shell from ~/.nanotunnel instead of the plain login shell. */
+export function TerminalView({ serverId, visible, initialInput, persist, styled }: {
+  serverId: string; visible: boolean; initialInput?: string; persist?: string; styled?: boolean;
+}) {
   const host = useRef<HTMLDivElement>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const idRef = useRef<number | null>(null);
@@ -98,7 +102,7 @@ export function TerminalView({ serverId, visible, initialInput }: { serverId: st
     };
 
     api
-      .openTerminal(serverId, term.cols, term.rows, out)
+      .openTerminal(serverId, term.cols, term.rows, out, persist, styled)
       .then((tid) => {
         if (disposed) api.closeTerminal(tid);
         else {
@@ -148,9 +152,15 @@ export function TerminalView({ serverId, visible, initialInput }: { serverId: st
     if (host.current?.offsetParent) requestAnimationFrame(() => fitRef.current?.fit());
   }, [fontSize, resolved]);
 
-  // Re-fit when a hidden tab becomes visible (it had zero size while hidden).
+  // Re-fit when a hidden tab becomes visible (it had zero size while hidden), and take
+  // the keyboard so a new/switched-to tab can be typed in right away (not on touch
+  // screens: that would pop up the on-screen keyboard on every tab switch).
   useEffect(() => {
-    if (visible) requestAnimationFrame(() => fitRef.current?.fit());
+    if (visible)
+      requestAnimationFrame(() => {
+        fitRef.current?.fit();
+        if (!isTouch) termRef.current?.focus();
+      });
   }, [visible]);
 
   const send = (seq: string) => {

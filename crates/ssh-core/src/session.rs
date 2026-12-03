@@ -207,9 +207,18 @@ impl SshSession {
 
     /// Interactive shell with a PTY.
     pub async fn open_terminal(&self, cols: u32, rows: u32) -> Result<Terminal> {
+        self.open_terminal_cmd(cols, rows, None).await
+    }
+
+    /// A PTY running `command` (e.g. a tmux attach script) instead of the
+    /// login shell; `None` is the plain interactive shell.
+    pub async fn open_terminal_cmd(&self, cols: u32, rows: u32, command: Option<&str>) -> Result<Terminal> {
         let ch = self.inner.handle.channel_open_session().await?;
         ch.request_pty(true, "xterm-256color", cols, rows, 0, 0, &[]).await?;
-        ch.request_shell(true).await?;
+        match command {
+            None => ch.request_shell(true).await?,
+            Some(cmd) => ch.exec(true, cmd).await?,
+        }
         Ok(Terminal::new(ch))
     }
 

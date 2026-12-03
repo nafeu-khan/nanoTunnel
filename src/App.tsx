@@ -9,6 +9,8 @@ import { ConnectDialog, HostKeyDialog, ImportDialog, ServerForm } from "./compon
 import { FileManager } from "./components/FileManager";
 import { Tunnels } from "./components/Tunnels";
 import { TerminalView } from "./components/TerminalView";
+import { PersistBanner, PersistMenu } from "./components/PersistentSessions";
+import { ServerHomeDialog } from "./components/ServerHome";
 import { Live, useStore } from "./store";
 import { AlertsSettings, AlertsView, AlertToasts, startAlertEngine } from "./features/alerts";
 import { cleanupAlertsBeforeRemove } from "./features/alerts/cleanup";
@@ -16,6 +18,7 @@ import { CronView } from "./features/cron/CronView";
 import { DockerView } from "./features/docker/DockerView";
 import { LogsView } from "./features/logs/LogsView";
 import { SystemView } from "./features/sysinfo/SystemView";
+import { ask } from "./ask";
 
 function StatusDot({ live }: { live?: Live }) {
   return <span className={`dot ${live?.state ?? "disconnected"}`} />;
@@ -23,34 +26,58 @@ function StatusDot({ live }: { live?: Live }) {
 
 /** Terminal tabs for one connected server. Tabs stay mounted while hidden. */
 function TerminalTabs({ serverId, visible }: { serverId: string; visible: boolean }) {
-  const [tabs, setTabs] = useState<number[]>([1]);
+  const server = useStore((s) => s.servers.find((x) => x.id === serverId));
+  const [home, setHome] = useState<"sessions" | "look" | null>(null);
+  // `persist`: the tab runs inside that kept session (nt-keeper, tmux or screen) on the server.
+  // `styled` is fixed per tab when it opens, so changing the look only affects new tabs.
+  type Tab = { n: number; persist?: string; styled?: boolean };
+  const [tabs, setTabs] = useState<Tab[]>(() => [{ n: 1, styled: server?.styledShell }]);
   const [active, setActive] = useState(1);
-  const add = () => {
-    const n = Math.max(0, ...tabs) + 1;
-    setTabs([...tabs, n]);
+  const counter = useRef(1);
+  const add = (persist?: string) => {
+    const n = ++counter.current;
+    setTabs((ts) => [...ts, { n, persist, styled: server?.styledShell }]);
     setActive(n);
   };
-  const close = (t: number) => {
-    const rest = tabs.filter((x) => x !== t);
-    setTabs(rest);
-    if (active === t && rest.length) setActive(rest[rest.length - 1]);
+  /** Reattach: switch to the tab if that session is already open here, else open one. */
+  const attach = (names: string[]) => {
+    for (const name of names) {
+      const open = tabs.find((t) => t.persist === name);
+      if (open) setActive(open.n);
+      else add(name);
+    }
   };
+  const close = (t: number) => {
+    const rest = tabs.filter((x) => x.n !== t);
+    setTabs(rest);
+    if (active === t && rest.length) setActive(rest[rest.length - 1].n);
+  };
+  const openNames = tabs.flatMap((t) => (t.persist ? [t.persist] : []));
   return (
     <div className="term-tabs" style={{ display: visible ? "flex" : "none" }}>
       <div className="tabbar">
         {tabs.map((t) => (
-          <button key={t} className={t === active ? "tab active" : "tab"} onClick={() => setActive(t)}>
-            <I n="terminal" /> shell {t}
-            <span className="x" onClick={(e) => (e.stopPropagation(), close(t))}><I n="close" /></span>
+          <button key={t.n} className={`tab ${t.n === active ? "active" : ""} ${t.persist ? "persistent" : ""}`} onClick={() => setActive(t.n)}
+            title={t.persist ? `Persistent session "${t.persist}" on the server: keeps running after you close this tab, disconnect or quit` : undefined}>
+            <I n={t.persist ? "pin" : "terminal"} /> {t.persist ?? `shell ${t.n}`}
+            <span className="x" title={t.persist ? "Detach (keeps running on the server)" : "Close"}
+              onClick={(e) => (e.stopPropagation(), close(t.n))}><I n="close" /></span>
           </button>
         ))}
-        <button className="tab add" onClick={add} title="New shell on the same connection"><I n="plus" /></button>
+        <button className="tab add" onClick={() => add()} title="New shell on the same connection"><I n="plus" /></button>
+        <PersistMenu serverId={serverId} openNames={openNames} onAttach={(name) => attach([name])} onSetup={() => setHome("sessions")} />
+        <button className="tab persist-btn" onClick={() => setHome("look")}
+          title="Shell look and everything nanoTunnel keeps in ~/.nanotunnel on this server">
+          <I n="brush" /> <span className="vl">Look</span>
+        </button>
         <TermZoom />
       </div>
+      <PersistBanner serverId={serverId} openNames={openNames} onAttach={attach} />
       {tabs.map((t) => (
-        <TerminalView key={t} serverId={serverId} visible={visible && t === active} />
+        <TerminalView key={t.n} serverId={serverId} visible={visible && t.n === active} persist={t.persist} styled={t.styled} />
       ))}
-      {!tabs.length && <div className="empty">No shells open. <button onClick={add}>Open one</button></div>}
+      {home && server && <ServerHomeDialog server={server} focus={home} onClose={() => setHome(null)} />}
+      {!tabs.length && <div className="empty">No shells open. <button onClick={() => add()}>Open one</button></div>}
     </div>
   );
 }
@@ -211,7 +238,7 @@ export default function App() {
           <div className="empty hero">
             <div className="hero-ico"><I n="server" /></div>
             <h1>No server selected</h1>
-            <p>Add a server to open a terminal and watch its health. Nothing is installed on the server.</p>
+            <p>Add a server to open a terminal and watch its health. Nothing is installed on the server unless you opt in (then only in ~/.nanotunnel).</p>
             <button className="primary" onClick={() => setEditing("new")}><I n="plus" /> Add server</button>
           </div>
         )}
@@ -240,7 +267,7 @@ export default function App() {
               <div className="right">
                 <button onClick={() => setEditing(server)} title="Edit"><I n="pencil" /></button>
                 <button className="danger" title="Remove" onClick={async () => {
-                  if (!confirm(`Remove ${server.name}?`)) return;
+                  if (!(await ask(`Remove ${server.name} from nanoTunnel?`, { ok: "Remove" }))) return;
                   if (await cleanupAlertsBeforeRemove(server, live?.state === "connected")) st.remove(server.id);
                 }}><I n="trash" /></button>
                 {live?.state === "connected" ? (

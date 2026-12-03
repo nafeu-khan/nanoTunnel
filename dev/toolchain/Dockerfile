@@ -15,3 +15,6 @@ RUN curl -sSf https://sh.rustup.rs | CARGO_HOME=/opt/cargo sh -s -- -y --profile
  && chmod -R a+rwX /opt/rustup /opt/cargo
 # ssh-keygen / ssh-agent for the agent-auth tests
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-client && rm -rf /var/lib/apt/lists/*
+# Static musl targets for nt-keeper (the tiny server-side session keeper); linked with rust-lld.
+RUN rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf \
+ && chmod -R a+rwX /opt/rustup /opt/cargo

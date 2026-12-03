@@ -4,6 +4,7 @@ import { errorText } from "../../api";
 import { Container, ContainerAction, dockerApi, validId } from "./api";
 import { glyph, isUp, stateTone } from "./util";
 import { ContainerDrawer } from "./ContainerDetail";
+import { ask } from "../../ask";
 
 type Filter = "all" | "running" | "stopped";
 
@@ -30,7 +31,7 @@ export async function runAction(serverId: string, c: Container, a: ContainerActi
   const meta = ACTION_META[a];
   if (!validId(c.id)) return `invalid container id: ${c.id}`;
   if (a === "remove" && isUp(c.state)) return "Stop the container before removing it.";
-  if (meta.confirm && !confirm(meta.confirm.replace("{n}", c.name || c.id.slice(0, 12)))) return "";
+  if (meta.confirm && !(await ask(meta.confirm.replace("{n}", c.name || c.id.slice(0, 12))))) return "";
   try {
     await dockerApi.action(serverId, c.id, a);
     return "";

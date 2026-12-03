@@ -3,6 +3,7 @@ import { I } from "../../icons";
 import { errorText } from "../../api";
 import { CommandOutput, DfRow, dockerApi, Image } from "./api";
 import { glyph, Led, OutputModal } from "./util";
+import { ask } from "../../ask";
 
 const imageRef = (i: Image) => (i.repository && i.repository !== "<none>" && i.tag && i.tag !== "<none>" ? `${i.repository}:${i.tag}` : i.id.replace(/^sha256:/, ""));
 
@@ -28,7 +29,7 @@ export function ImagesTab({ serverId, df, reloadDf }: { serverId: string; df: Df
 
   const remove = async (i: Image) => {
     const ref = imageRef(i);
-    if (!confirm(`Remove image ${ref}?\nDocker refuses if a container still uses it.`)) return;
+    if (!(await ask(`Remove image ${ref}?\nDocker refuses if a container still uses it.`, { ok: "Remove" }))) return;
     setBusy(i.id + ref);
     try {
       await dockerApi.removeImage(serverId, ref);
@@ -41,7 +42,7 @@ export function ImagesTab({ serverId, df, reloadDf }: { serverId: string; df: Df
   };
 
   const doPrune = async () => {
-    if (!confirm("Remove all dangling (untagged, unused) images?\n\ndocker image prune -f\n\nVolumes are not touched.")) return;
+    if (!(await ask("Remove all dangling (untagged, unused) images?\n\ndocker image prune -f\n\nVolumes are not touched.", { ok: "Prune" }))) return;
     setPrune({ out: null });
     try {
       const out = await dockerApi.pruneImages(serverId);

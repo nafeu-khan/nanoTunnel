@@ -1,11 +1,16 @@
 //! Server-side alerts ("On server" mode): a POSIX `sh` + `awk` script that cron
 //! runs every 1/5/15 minutes, so alerts keep working while the app is closed.
 //!
-//! Files on the server (all under the login user's home):
-//! * `~/.ops/alert.sh`      (mode 700) the script, [`ALERT_SCRIPT`]
-//! * `~/.ops/alert.conf`    (mode 600) rendered by [`render_config`]; holds webhook URLs / bot tokens
-//! * `~/.ops/alert-state/`  (mode 700) per-rule counters, `last-run`, `events.log`
-//! * one crontab line ending in `# ops-alert` (the Cron feature shows it as managed)
+//! Files on the server (all under the login user's home, inside nanoTunnel's
+//! own `~/.nanotunnel`, so "remove nanoTunnel from this server" takes them too):
+//! * `~/.nanotunnel/alerts/alert.sh`      (mode 700) the script, [`ALERT_SCRIPT`]
+//! * `~/.nanotunnel/alerts/alert.conf`    (mode 600) rendered by [`render_config`]; holds webhook URLs / bot tokens
+//! * `~/.nanotunnel/alerts/alert-state/`  (mode 700) per-rule counters, `last-run`, `events.log`
+//! * one crontab line ending in `# nanotunnel-alert` (the Cron feature shows it as managed)
+//!
+//! Older versions used `~/.ops/` and the marker `# ops-alert`. Both are still
+//! recognised (status, Cron view, uninstall, nanoTunnel-home removal) and a
+//! reinstall migrates: the legacy line and `~/.ops/alert*` files are removed.
 //!
 //! Server load: install/uninstall/status/test are each one SFTP burst and/or one
 //! `exec`, only when the user clicks. Nothing runs from the app on a timer; the
@@ -22,21 +27,25 @@ use crate::{Error, Result, SshSession};
 
 /// Bumped whenever [`ALERT_SCRIPT`] changes; the UI offers "Update" when the
 /// installed script reports an older version.
-pub const SCRIPT_VERSION: &str = "1";
+pub const SCRIPT_VERSION: &str = "2";
 
 /// Marker at the end of the crontab line (exact text: the Cron feature relies on it).
-pub const CRON_MARKER: &str = "# ops-alert";
+pub const CRON_MARKER: &str = "# nanotunnel-alert";
+/// Marker written by older versions (with files in `~/.ops/`); still recognised.
+pub const LEGACY_CRON_MARKER: &str = "# ops-alert";
+/// Extended regex (grep -E) matching a crontab line with either marker.
+pub const CRON_MARKER_RE: &str = "# (nanotunnel|ops)-alert$";
 
 /// The server-side script. POSIX sh + awk only (dash / busybox ash compatible).
 pub const ALERT_SCRIPT: &str = r##"#!/bin/sh
-# ops-alert: server-side alerts installed by the nanoTunnel app. Managed file:
+# nanotunnel-alert: server-side alerts installed by the nanoTunnel app. Managed file:
 # update or uninstall it from nanoTunnel (server > Alerts) rather than editing it.
 # Run by cron; checks CPU, memory, swap, load per core and disk usage and posts
 # to Slack / Telegram / a generic webhook. POSIX sh + awk, no bash needed.
 #   alert.sh            run the checks once (what cron does)
 #   alert.sh --test     send a test message to every configured channel
 #   alert.sh --version  print the script version
-OPS_ALERT_VERSION=1
+OPS_ALERT_VERSION=2
 
 case "${1:-}" in
   --version|-v) echo "$OPS_ALERT_VERSION"; exit 0 ;;
@@ -49,7 +58,7 @@ LC_ALL=C
 export LC_ALL
 TAB=$(printf '\t')
 
-OPS_DIR=${OPS_ALERT_DIR:-$HOME/.ops}
+OPS_DIR=${OPS_ALERT_DIR:-$HOME/.nanotunnel/alerts}
 STATE=$OPS_DIR/alert-state
 
 # --- helpers -----------------------------------------------------------------
@@ -184,7 +193,7 @@ if [ "${1:-}" = --json ]; then json_str "${2:-}"; echo; exit 0; fi
 
 if [ -z "${OPS_CONF_INLINE:-}" ]; then
   if [ ! -r "$OPS_DIR/alert.conf" ]; then
-    echo "ops-alert: $OPS_DIR/alert.conf not found" >&2
+    echo "nanotunnel-alert: $OPS_DIR/alert.conf not found" >&2
     exit 1
   fi
   . "$OPS_DIR/alert.conf"
@@ -203,7 +212,7 @@ NOW=$(date +%s)
 # --- test --------------------------------------------------------------------
 
 if [ "${1:-}" = --test ]; then
-  echo "ops-alert $OPS_ALERT_VERSION test from $SERVER_NAME"
+  echo "nanotunnel-alert $OPS_ALERT_VERSION test from $SERVER_NAME"
   if command -v curl >/dev/null 2>&1; then echo "http client: curl"
   elif command -v wget >/dev/null 2>&1; then echo "http client: wget"
   else echo "http client: none (install curl or wget)"; fi
@@ -220,7 +229,7 @@ fi
 # --- checks ------------------------------------------------------------------
 
 if [ ! -r /proc/stat ]; then
-  echo "ops-alert: /proc/stat not readable (Linux only)" >&2
+  echo "nanotunnel-alert: /proc/stat not readable (Linux only)" >&2
   exit 1
 fi
 mkdir -p "$STATE" || exit 1
@@ -421,7 +430,7 @@ pub fn render_config(cfg: &ServerAlertConfig) -> Result<String, String> {
 }
 
 pub fn cron_line(interval_min: u32) -> String {
-    format!("*/{interval_min} * * * * $HOME/.ops/alert.sh >/dev/null 2>&1 {CRON_MARKER}")
+    format!("*/{interval_min} * * * * $HOME/.nanotunnel/alerts/alert.sh >/dev/null 2>&1 {CRON_MARKER}")
 }
 
 // ------------------------------------------------------------------ status
@@ -467,11 +476,13 @@ pub struct AlertStatus {
     pub events: Vec<ServerEvent>,
 }
 
+/// Reads the current install, or else a legacy `~/.ops` one (reported as outdated).
 const STATUS_SCRIPT: &str = r#"if command -v crontab >/dev/null 2>&1; then echo CRONTAB=1; else echo CRONTAB=0; fi
-crontab -l 2>/dev/null | grep '# ops-alert$' | sed 's/^/CRON=/'
-if [ -x "$HOME/.ops/alert.sh" ]; then echo "VERSION=$("$HOME/.ops/alert.sh" --version 2>/dev/null)"; fi
-if [ -r "$HOME/.ops/alert-state/last-run" ]; then sed 's/^/LAST=/' "$HOME/.ops/alert-state/last-run"; fi
-if [ -r "$HOME/.ops/alert-state/events.log" ]; then tail -n 50 "$HOME/.ops/alert-state/events.log" | sed 's/^/EVENT=/'; fi
+crontab -l 2>/dev/null | grep -E '# (nanotunnel|ops)-alert$' | sed 's/^/CRON=/'
+a="$HOME/.nanotunnel/alerts"; [ -x "$a/alert.sh" ] || { [ -x "$HOME/.ops/alert.sh" ] && a="$HOME/.ops"; }
+if [ -x "$a/alert.sh" ]; then echo "VERSION=$("$a/alert.sh" --version 2>/dev/null)"; fi
+if [ -r "$a/alert-state/last-run" ]; then sed 's/^/LAST=/' "$a/alert-state/last-run"; fi
+if [ -r "$a/alert-state/events.log" ]; then tail -n 50 "$a/alert-state/events.log" | sed 's/^/EVENT=/'; fi
 true"#;
 
 fn opt_f64(s: &str) -> Option<f64> {
@@ -529,7 +540,8 @@ pub fn parse_status(out: &str) -> AlertStatus {
         }
     }
     st.installed = st.cron_line.is_some() && st.version.is_some();
-    st.outdated = st.version.as_deref().is_some_and(|v| v != SCRIPT_VERSION);
+    let legacy_line = st.cron_line.as_deref().is_some_and(|l| l.trim_end().ends_with(LEGACY_CRON_MARKER));
+    st.outdated = legacy_line || st.version.as_deref().is_some_and(|v| v != SCRIPT_VERSION);
     st
 }
 
@@ -578,7 +590,7 @@ fn perms(mode: u32) -> FileAttributes {
 }
 
 /// Makes sure `path` is a real directory (not a symlink) with `mode`.
-async fn ensure_dir(s: &SshSession, path: &str, mode: u32) -> Result<()> {
+pub(crate) async fn ensure_dir(s: &SshSession, path: &str, mode: u32) -> Result<()> {
     let sftp = s.sftp().await?;
     match sftp.symlink_metadata(path).await {
         Ok(md) if md.file_type().is_dir() => {}
@@ -625,22 +637,24 @@ fn exec_error(what: &str, code: Option<u32>, out: &str, err: &str) -> Error {
     other(format!("{what} failed (exit {}): {detail}", code.map_or("?".into(), |c| c.to_string())))
 }
 
-/// Shell fragment shared by install/uninstall: reads the current crontab into `$cur`
-/// and backs it up, or **aborts** (exit 1, crontab untouched) if it can't be read.
-/// Only "no crontab yet" counts as empty: any other `crontab -l` failure (spool
-/// permission, daemon problem…) must never be mistaken for an empty table, or the
-/// rewrite below would wipe the user's jobs.
-const READ_CRONTAB: &str = r#"cur=$(crontab -l 2>&1); rc=$?
+/// Shell fragment that reads the current crontab into `$cur`, or **aborts**
+/// (exit 1, crontab untouched) if it can't be read. Only "no crontab yet" counts
+/// as empty: any other `crontab -l` failure (spool permission, daemon problem…)
+/// must never be mistaken for an empty table, or the rewrite would wipe the user's jobs.
+const READ_CRONTAB_ONLY: &str = r#"cur=$(crontab -l 2>&1); rc=$?
 if [ $rc -ne 0 ]; then
   case "$cur" in
     *"no crontab for"*|*"can't open"*"No such file"*) cur="" ;;
     *) printf 'could not read the current crontab, nothing was changed: %s\n' "$cur" >&2; exit 1 ;;
   esac
 fi
-if [ -n "$cur" ]; then
-  d="$HOME/.ops"
-  [ -L "$d" ] && { echo "$d is a symlink; refusing to write a backup" >&2; exit 1; }
-  mkdir -p -m 700 "$d" || exit 1
+"#;
+
+/// Backs `$cur` up to `~/.nanotunnel/cron-backups/crontab.bak.<ts>` (newest 10 kept).
+const BACKUP_CRONTAB: &str = r#"if [ -n "$cur" ]; then
+  n="$HOME/.nanotunnel"; d="$n/cron-backups"
+  for p in "$n" "$d"; do [ -L "$p" ] && { echo "$p is a symlink; refusing to write a backup" >&2; exit 1; }; done
+  ( umask 077; mkdir -p "$d" ) || exit 1
   f="$d/crontab.bak.$(date +%s)"; [ -e "$f" ] && f="$f.$$"
   # owner-only, and noclobber never writes through a planted file or symlink
   ( umask 077; set -C; printf '%s\n' "$cur" > "$f" ) || { echo "could not back up the crontab to $f" >&2; exit 1; }
@@ -648,38 +662,70 @@ if [ -n "$cur" ]; then
 fi
 "#;
 
-/// The one exec of an install: (re)place the `# ops-alert` crontab line, then report status.
+/// [`READ_CRONTAB_ONLY`], plus the backup when `backup` is set.
+pub(crate) fn read_crontab_script(backup: bool) -> String {
+    if backup {
+        format!("{READ_CRONTAB_ONLY}{BACKUP_CRONTAB}")
+    } else {
+        READ_CRONTAB_ONLY.to_string()
+    }
+}
+
+/// Removes a legacy (`~/.ops`) install's files; moves its crontab backups along.
+const MIGRATE_LEGACY: &str = r#"o="$HOME/.ops"
+if [ -d "$o" ] && [ ! -L "$o" ]; then
+  rm -f "$o/alert.sh" "$o/alert.conf"; rm -rf "$o/alert-state"
+  b="$HOME/.nanotunnel/cron-backups"
+  if ls "$o"/crontab.bak.* >/dev/null 2>&1 && [ ! -L "$HOME/.nanotunnel" ] && [ ! -L "$b" ] && ( umask 077; mkdir -p "$b" ); then
+    for f in "$o"/crontab.bak.*; do [ -e "$b/${f##*/}" ] || { chmod 600 "$f"; mv "$f" "$b/"; }; done
+  fi
+  rmdir "$o" 2>/dev/null
+fi
+"#;
+
+/// The one exec of an install: (re)place the alerts crontab line (dropping a
+/// legacy `# ops-alert` one), migrate a legacy `~/.ops` install, then report status.
 /// Without `crontab` the just-written files are removed again.
 pub fn install_cmd(interval_min: u32) -> String {
     format!(
         "if ! command -v crontab >/dev/null 2>&1; then \
-           rm -f \"$HOME/.ops/alert.sh\" \"$HOME/.ops/alert.conf\"; \
+           rm -f \"$HOME/.nanotunnel/alerts/alert.sh\" \"$HOME/.nanotunnel/alerts/alert.conf\"; \
            echo 'crontab is not installed on this server (install cron or cronie)' >&2; exit 127; fi\n\
-         {READ_CRONTAB}\
-         {{ [ -n \"$cur\" ] && printf '%s\\n' \"$cur\" | grep -v '# ops-alert$'; echo {}; }} | crontab - || exit 1\n{STATUS_SCRIPT}",
-        sh_quote(&cron_line(interval_min))
+         {read}\
+         {{ [ -n \"$cur\" ] && printf '%s\\n' \"$cur\" | grep -vE {re}; echo {}; }} | crontab - || exit 1\n\
+         {MIGRATE_LEGACY}{STATUS_SCRIPT}",
+        sh_quote(&cron_line(interval_min)),
+        read = read_crontab_script(true),
+        re = sh_quote(CRON_MARKER_RE),
     )
 }
 
+/// Removes the crontab line (either marker) and the alert files, current and legacy.
 pub fn uninstall_cmd() -> String {
     format!(
-        "if command -v crontab >/dev/null 2>&1; then\n{READ_CRONTAB}\
-         {{ [ -n \"$cur\" ] && printf '%s\\n' \"$cur\" | grep -v '# ops-alert$'; }} | crontab - || exit 1\nfi\n\
-         rm -f \"$HOME/.ops/alert.sh\" \"$HOME/.ops/alert.conf\"\n\
-         rm -rf \"$HOME/.ops/alert-state\"\n\
-         rmdir \"$HOME/.ops\" 2>/dev/null\n\
-         true"
+        "if command -v crontab >/dev/null 2>&1; then\n{read}\
+         {{ [ -n \"$cur\" ] && printf '%s\\n' \"$cur\" | grep -vE {re}; }} | crontab - || exit 1\nfi\n\
+         a=\"$HOME/.nanotunnel/alerts\"\n\
+         rm -f \"$a/alert.sh\" \"$a/alert.conf\"\n\
+         rm -rf \"$a/alert-state\"\n\
+         rmdir \"$a\" 2>/dev/null\n\
+         {MIGRATE_LEGACY}\
+         true",
+        read = read_crontab_script(true),
+        re = sh_quote(CRON_MARKER_RE),
     )
 }
 
 impl SshSession {
     /// Writes the script + config by SFTP, then ONE exec that (re)places the
-    /// `# ops-alert` crontab line and reports the new status.
+    /// `# nanotunnel-alert` crontab line and reports the new status.
     pub async fn alerts_install(&self, cfg: &ServerAlertConfig) -> Result<AlertStatus> {
         let conf = render_config(cfg).map_err(other)?;
         let sftp = self.sftp().await?;
         let home = sftp.canonicalize(".").await?.to_string();
-        let dir = format!("{}/.ops", home.trim_end_matches('/'));
+        let nt = format!("{}/{}", home.trim_end_matches('/'), crate::nthome::DIR);
+        ensure_dir(self, &nt, 0o700).await?;
+        let dir = format!("{nt}/alerts");
         ensure_dir(self, &dir, 0o700).await?;
         ensure_dir(self, &format!("{dir}/alert-state"), 0o700).await?;
         put_private(self, &format!("{dir}/alert.conf"), &conf, 0o600).await?;
@@ -861,13 +907,13 @@ mod tests {
     #[test]
     fn cron_line_has_marker_at_end() {
         let l = cron_line(15);
-        assert!(l.starts_with("*/15 * * * * $HOME/.ops/alert.sh"));
-        assert!(l.ends_with(" # ops-alert"));
+        assert!(l.starts_with("*/15 * * * * $HOME/.nanotunnel/alerts/alert.sh"));
+        assert!(l.ends_with(" # nanotunnel-alert"));
     }
 
     #[test]
     fn parses_status_output() {
-        let out = "CRONTAB=1\nCRON=*/5 * * * * $HOME/.ops/alert.sh >/dev/null 2>&1 # ops-alert\nVERSION=1\n\
+        let out = "CRONTAB=1\nCRON=*/5 * * * * $HOME/.nanotunnel/alerts/alert.sh >/dev/null 2>&1 # nanotunnel-alert\nVERSION=2\n\
                    LAST=1700000000 cpu=12.5 mem=40.1 swap=- load=0.10 disk=55\n\
                    EVENT=1700000000\tfired\tdisk:/var lib\t91\t85\twebhook: FAILED (HTTP 500); \n\
                    EVENT=garbage\n";
@@ -885,9 +931,13 @@ mod tests {
 
         let none = parse_status("CRONTAB=0\n");
         assert!(!none.crontab && !none.installed && none.version.is_none());
-        let old = parse_status("CRONTAB=1\nCRON=* * * * * x # ops-alert\nVERSION=0\n");
+        let old = parse_status("CRONTAB=1\nCRON=* * * * * x # nanotunnel-alert\nVERSION=0\n");
         assert!(old.installed && old.outdated);
         assert_eq!(old.interval_min, Some(1));
+        // a legacy (~/.ops, "# ops-alert") install is recognised and offered as an update
+        let legacy = parse_status("CRONTAB=1\nCRON=*/5 * * * * $HOME/.ops/alert.sh >/dev/null 2>&1 # ops-alert\nVERSION=1\n");
+        assert!(legacy.installed && legacy.outdated);
+        assert_eq!(legacy.interval_min, Some(5));
     }
 
     /// Install / uninstall shell commands against a fake `crontab` that keeps its table in a file.
@@ -897,7 +947,7 @@ mod tests {
         let bin = d.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let tab = d.join("tab");
-        std::fs::write(&tab, "0 1 * * * backup.sh\n*/1 * * * * old # ops-alert\n").unwrap();
+        std::fs::write(&tab, "0 1 * * * backup.sh\n*/1 * * * * $HOME/.ops/alert.sh # ops-alert\n").unwrap();
         let fake = format!(
             "#!/bin/sh\nif [ \"$1\" = -l ]; then cat {t}; else cat > {t}.new && mv {t}.new {t}; fi\n",
             t = tab.display()
@@ -906,9 +956,14 @@ mod tests {
         Command::new("chmod").arg("+x").arg(bin.join("crontab")).status().unwrap();
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
         let home = d.join("home");
-        std::fs::create_dir_all(home.join(".ops")).unwrap();
-        std::fs::write(home.join(".ops/alert.sh"), ALERT_SCRIPT).unwrap();
-        Command::new("chmod").arg("700").arg(home.join(".ops/alert.sh")).status().unwrap();
+        // a legacy install (~/.ops) with an old crontab backup, as older versions left it
+        std::fs::create_dir_all(home.join(".ops/alert-state")).unwrap();
+        std::fs::write(home.join(".ops/alert.sh"), "#!/bin/sh\necho 1\n").unwrap();
+        std::fs::write(home.join(".ops/alert.conf"), "X=1\n").unwrap();
+        std::fs::write(home.join(".ops/crontab.bak.100"), "old\n").unwrap();
+        std::fs::create_dir_all(home.join(".nanotunnel/alerts")).unwrap();
+        std::fs::write(home.join(".nanotunnel/alerts/alert.sh"), ALERT_SCRIPT).unwrap();
+        Command::new("chmod").arg("700").arg(home.join(".nanotunnel/alerts/alert.sh")).status().unwrap();
         let sh = |cmd: &str| Command::new("sh").arg("-c").arg(cmd).env("PATH", &path).env("HOME", &home).output().unwrap();
 
         for _ in 0..2 {
@@ -919,15 +974,22 @@ mod tests {
             assert_eq!(st.interval_min, Some(15));
         }
         let t = std::fs::read_to_string(&tab).unwrap();
-        assert_eq!(t, "0 1 * * * backup.sh\n*/15 * * * * $HOME/.ops/alert.sh >/dev/null 2>&1 # ops-alert\n");
+        assert_eq!(t, "0 1 * * * backup.sh\n*/15 * * * * $HOME/.nanotunnel/alerts/alert.sh >/dev/null 2>&1 # nanotunnel-alert\n");
+        // migrated: legacy files gone, legacy backup moved along, ~/.ops removed
+        assert!(!home.join(".ops").exists(), "legacy ~/.ops must be gone");
+        assert!(home.join(".nanotunnel/cron-backups/crontab.bak.100").exists());
 
         let o = sh(&uninstall_cmd());
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         assert_eq!(std::fs::read_to_string(&tab).unwrap(), "0 1 * * * backup.sh\n");
         // alert files gone; only owner-only crontab backups remain
-        let ops = home.join(".ops");
-        assert!(!ops.join("alert.sh").exists() && !ops.join("alert.conf").exists() && !ops.join("alert-state").exists());
-        let backups: Vec<_> = std::fs::read_dir(&ops).unwrap().map(|e| e.unwrap()).collect();
+        assert!(!home.join(".nanotunnel/alerts").exists());
+        let bdir = home.join(".nanotunnel/cron-backups");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&bdir).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        let backups: Vec<_> = std::fs::read_dir(&bdir).unwrap().map(|e| e.unwrap()).filter(|e| e.file_name() != "crontab.bak.100").collect();
         assert!(!backups.is_empty());
         for b in &backups {
             assert!(b.file_name().to_string_lossy().starts_with("crontab.bak."));
@@ -945,7 +1007,7 @@ mod tests {
         let bin = d.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let tab = d.join("tab");
-        let orig = "0 1 * * * backup.sh\n*/5 * * * * old # ops-alert\n";
+        let orig = "0 1 * * * backup.sh\n*/5 * * * * old # nanotunnel-alert\n";
         std::fs::write(&tab, orig).unwrap();
         let fake = format!(
             "#!/bin/sh\nif [ \"$1\" = -l ]; then echo 'crontab: cannot open /var/spool/cron: Permission denied' >&2; exit 1; \
@@ -972,9 +1034,9 @@ mod tests {
             t = tab.display()
         );
         std::fs::write(bin.join("crontab"), fake_empty).unwrap();
-        std::fs::create_dir_all(home.join(".ops")).unwrap();
-        std::fs::write(home.join(".ops/alert.sh"), ALERT_SCRIPT).unwrap();
-        Command::new("chmod").arg("700").arg(home.join(".ops/alert.sh")).status().unwrap();
+        std::fs::create_dir_all(home.join(".nanotunnel/alerts")).unwrap();
+        std::fs::write(home.join(".nanotunnel/alerts/alert.sh"), ALERT_SCRIPT).unwrap();
+        Command::new("chmod").arg("700").arg(home.join(".nanotunnel/alerts/alert.sh")).status().unwrap();
         let o = sh(&install_cmd(5));
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         assert_eq!(std::fs::read_to_string(&tab).unwrap(), format!("{}\n", cron_line(5)));

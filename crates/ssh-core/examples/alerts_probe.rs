@@ -53,16 +53,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("installed: {st:?}");
             check!(st.installed && st.interval_min == Some(5), "cron line + script present");
             let sftp = s.sftp().await?;
-            let conf = sftp.metadata(".ops/alert.conf").await?;
+            let conf = sftp.metadata(".nanotunnel/alerts/alert.conf").await?;
             check!(conf.permissions.unwrap_or(0) & 0o777 == 0o600, "alert.conf is 600");
-            let sh = sftp.metadata(".ops/alert.sh").await?;
+            let sh = sftp.metadata(".nanotunnel/alerts/alert.sh").await?;
             check!(sh.permissions.unwrap_or(0) & 0o777 == 0o700, "alert.sh is 700");
-            let (code, out) = s.exec_capture("$HOME/.ops/alert.sh; echo rc=$?; cat $HOME/.ops/alert-state/last-run").await?;
+            let (code, out) = s.exec_capture("$HOME/.nanotunnel/alerts/alert.sh; echo rc=$?; cat $HOME/.nanotunnel/alerts/alert-state/last-run").await?;
             println!("run: {code:?} {}", String::from_utf8_lossy(&out));
             check!(String::from_utf8_lossy(&out).contains("rc=0"), "installed script runs");
             // Reinstall must not duplicate the cron line.
             let st = s.alerts_install(&ServerAlertConfig { interval_min: 15, ..cfg.clone() }).await?;
-            let (_, out) = s.exec_capture("crontab -l | grep -c '# ops-alert$'").await?;
+            let (_, out) = s.exec_capture("crontab -l | grep -cE '# (nanotunnel|ops)-alert$'").await?;
             check!(String::from_utf8_lossy(&out).trim() == "1" && st.interval_min == Some(15), "reinstall replaces the line");
             s.alerts_uninstall().await?;
             let st = s.alerts_status().await?;
@@ -73,7 +73,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let st = s.alerts_status().await?;
             check!(!st.crontab, "server really has no crontab");
             let sftp = s.sftp().await?;
-            check!(!sftp.try_exists(".ops/alert.conf").await?, "no alert.conf left behind");
+            check!(!sftp.try_exists(".nanotunnel/alerts/alert.conf").await?, "no alert.conf left behind");
             s.alerts_uninstall().await?;
         }
     }

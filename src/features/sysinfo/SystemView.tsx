@@ -5,6 +5,7 @@ import {
   errText, Interface, KillResult, Process, ProcessList, ServiceList, ServiceStatus, ServiceUnit, SysInventory, sysApi,
 } from "./api";
 import "./sysinfo.css";
+import { ask } from "../../ask";
 
 const g = (cp: number) => String.fromCodePoint(cp);
 
@@ -300,7 +301,7 @@ function Processes({ serverId, rev }: { serverId: string; rev: number }) {
 
   const kill = async (p: Process, force: boolean) => {
     const sig = force ? "SIGKILL (force quit, no cleanup)" : "SIGTERM (ask it to quit)";
-    if (!confirm(`Send ${sig} to PID ${p.pid} (${p.comm}, user ${p.user})?`)) return;
+    if (!(await ask(`Send ${sig} to PID ${p.pid} (${p.comm}, user ${p.user})?`, { ok: "Send" }))) return;
     setMsg(null);
     try {
       const r = await sysApi.kill(serverId, p.pid, force);

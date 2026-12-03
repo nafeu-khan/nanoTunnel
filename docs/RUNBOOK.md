@@ -103,6 +103,7 @@ There are no frontend unit tests.
 
 ```bash
 dev/run.sh cargo test -p metrics-core -p ssh-core     # unit tests (what CI runs)
+dev/run.sh cargo test -p nt-keeper                    # session keeper tests (8; Linux only)
 dev/run.sh cargo clippy --workspace --all-targets     # lints, incl. the Tauri crate
 dev/run.sh cargo fmt --all --check                    # formatting check (drop --check to fix)
 dev/run.sh cargo build -p ops-desktop                 # debug build of the app crate
@@ -111,6 +112,30 @@ dev/run.sh cargo build -p ops-desktop                 # debug build of the app c
 If a build of `ops-desktop` complains that `../dist` does not exist, run
 `dev/run.sh npm run build` first. The unit tests in `metrics-core` and
 `ssh-core` need no server and no frontend.
+
+### Build nt-keeper (before building the app)
+
+`nt-keeper` is nanoTunnel's own session keeper. It runs **on servers**, so it is
+built separately as small static musl binaries and embedded into the app:
+
+```bash
+dev/build-keeper.sh               # in the toolchain container (use this)
+dev/build-keeper.sh --no-docker   # directly on the machine: CI runners only (same bytes)
+#   → target/keeper/{x86_64,aarch64,armv7}/nt-keeper + target/keeper/SHA256SUMS
+#     (x86_64 551,000 B, aarch64 491,696 B, armv7 523,332 B at the time of writing)
+```
+
+* Runs inside the toolchain container (`dev/run.sh`); links with rustup's
+  `rust-lld` and the self-contained musl CRT, so no C cross compiler is needed.
+  The musl targets are the last `RUN` layer of `dev/toolchain/Dockerfile`
+  (an older `ops-toolchain` image without them is rebuilt automatically by
+  `dev/run.sh`). Profile `[profile.keeper]` in the workspace `Cargo.toml`.
+* The script checks that each binary has the right architecture and is static.
+* **Run it before building the app** (and again after changing
+  `crates/nt-keeper/`). `crates/ssh-core/build.rs` embeds whatever is in
+  `target/keeper/` (or `$NT_KEEPER_DIR`) at build time. If the binaries are
+  missing the app still builds, but "Set up persistent sessions" fails at run
+  time with "nt-keeper not built (run dev/build-keeper.sh)".
 
 ### Release build of the desktop app (Linux)
 
@@ -123,7 +148,8 @@ dev/run.sh npm run tauri build -- --bundles deb,rpm,appimage
 ```
 
 `npm run tauri build` runs `npm run build` first (see `beforeBuildCommand` in
-`src-tauri/tauri.conf.json`) and compiles with the frontend embedded. Outputs:
+`src-tauri/tauri.conf.json`) and compiles with the frontend embedded. It does
+**not** build nt-keeper: run `dev/build-keeper.sh` first (see above). Outputs:
 
 | File | Path |
 |---|---|
@@ -250,6 +276,12 @@ docker exec ops-sshd-a cron      # optional: start the cron daemon so installed 
 
 The container's command starts only `sshd`, so without the second line
 `crontab` works (the Cron view and alert install succeed) but no job ever runs.
+
+The styled shell's zsh path needs `zsh` on the server; the image has only
+bash. Add it the same way (running container only):
+`docker exec ops-sshd-a apt-get install -y zsh`. Without it, the styled shell
+uses the bash fallback (which is what `ops-sshd-b` on :2223 tests, together
+with the no-SFTP upload path).
 Docker, journald and systemd are not in the test image either: the Docker view
 shows "not installed" and the journal, services and timers parts report that
 `journalctl`/`systemctl` is missing, which is the expected result. Test those against a real
@@ -290,6 +322,32 @@ OPS_NET=host dev/run.sh cargo run -q -p ssh-core --example hostkey_probe -- 127.
 # System view backend: inventory, interfaces, processes, services (read-only)
 OPS_NET=host dev/run.sh cargo run -q -p ssh-core --example sysinfo_probe -- 127.0.0.1 2222 dev dev
 
+# Persistent shells (tmux/screen): no-tool message, survive close + disconnect, reattach, kill.
+# Needs tmux/screen in ops-sshd-a: they were apt-installed into the RUNNING container only
+# (docker exec ops-sshd-a apt-get install -y tmux screen); recreating the container drops them.
+# ops-sshd-b stays bare to test the "neither tmux nor screen" path.
+# The attach script prefers nt-keeper: if ~/.nanotunnel/bin/nt-keeper exists on the server
+# (left by --keep below, or by the app), this probe exercises the keeper instead of tmux/screen.
+OPS_NET=host dev/run.sh cargo run -q -p ssh-core --example persist_probe -- 127.0.0.1 2222 dev dev
+
+# nt-keeper (needs dev/build-keeper.sh first): uploads the binary to ~/.nanotunnel/bin (SFTP;
+# on :2223, which has no SFTP, through exec + base64), then
+# detach/disconnect/reattach with redraw, resize, two clients, alt-screen apps, exit status,
+# kill, idle RSS/CPU, no leftover processes, nothing written outside ~/.nanotunnel.
+# Removes ~/.nanotunnel at the end unless --keep; --bin PATH picks another binary
+# (default target/keeper/x86_64/nt-keeper).
+OPS_NET=host dev/run.sh cargo run -p ssh-core --example keeper_probe -- 127.0.0.1 2223 dev dev
+
+# nanoTunnel home (~/.nanotunnel): INSTALLS AND REMOVES on the test server. Removes a previous
+# install, installs the styled shell (+ nt-keeper when built), reinstall uploads nothing, styled
+# PTY (oh-my-posh prompt; zsh or bash answers), persistent styled session, nothing written
+# outside ~/.nanotunnel, remove → gone. --keep leaves it installed. :2223 tests the no-SFTP
+# upload path and the bash fallback; for the zsh path use :2222 after
+# `docker exec ops-sshd-a apt-get install -y zsh` (running container only).
+# Downloads (oh-my-posh ~14 MB, oh-my-zsh ~3.5 MB; needs internet) are cached in
+# .cache/nthome-probe-cache/ (the app uses <app data>/cache/nthome).
+OPS_NET=host dev/run.sh cargo run -q -p ssh-core --example nthome_probe -- 127.0.0.1 2223 dev dev
+
 # Dashboard "Usage by program" reader: 3 samples, CPU deltas, server process count must stay constant,
 # reader exits on close (works on both :2222 and :2223; --burn adds a CPU-busy process to see CPU %)
 OPS_NET=host dev/run.sh cargo run -q -p ssh-core --example procs_probe -- 127.0.0.1 2222 dev dev
@@ -300,19 +358,22 @@ OPS_NET=host dev/run.sh cargo run -q -p ssh-core --example docker_probe -- 127.0
 # Log viewer: /var/log discovery, tail, follow, journal
 OPS_NET=host dev/run.sh cargo run -q -p ssh-core --example logs_probe -- 127.0.0.1 2222 dev dev
 
-# Cron: load, edit, backups, run now. WRITES the user's crontab and ~/.ops/crontab.bak.*.
+# Cron: load, edit, backups, run now. WRITES the user's crontab and
+# ~/.nanotunnel/cron-backups/crontab.bak.*.
 # --fake puts a stand-in `crontab` on PATH via ~/.bashrc for servers without cron, and at the
-# end removes it together with ~/.ops/crontab.bak.* (test servers only!)
+# end removes it together with ~/.nanotunnel/cron-backups/crontab.bak.* (test servers only!)
 OPS_NET=host dev/run.sh cargo run -q -p ssh-core --example cron_probe -- 127.0.0.1 2222 dev dev --fake
 
 # On-server alerts: status, test (to a dead local webhook), install, reinstall, uninstall.
-# WRITES ~/.ops/alert.* and a crontab line, then removes them. Without crontab on the
-# server it checks that install fails cleanly and leaves no files behind.
+# WRITES ~/.nanotunnel/alerts/alert.* and a `# nanotunnel-alert` crontab line, then removes
+# them. Without crontab on the server it checks that install fails cleanly and leaves no
+# files behind.
 OPS_NET=host dev/run.sh cargo run -q -p ssh-core --example alerts_probe -- 127.0.0.1 2222 dev dev
 ```
 
-`cron_probe` and `alerts_probe` change the server. Run them only against the
-test containers (or a machine whose crontab you don't care about).
+`cron_probe`, `alerts_probe`, `keeper_probe` and `nthome_probe` change the
+server. Run them only against the test containers (or a machine whose crontab
+and `~/.nanotunnel` you don't care about).
 
 `probe`'s process count is only meaningful against a container (it uses the
 PID namespace's last PID).
@@ -364,7 +425,7 @@ The version is written in three places; keep them equal:
 
 1. Bump the version (above).
 2. `dev/run.sh npm ci` (if dependencies changed), then the tests and lints above.
-3. `dev/run.sh npm run tauri build -- --bundles deb,rpm,appimage` and `dev/test-installers.sh`.
+3. `dev/build-keeper.sh`, then `dev/run.sh npm run tauri build -- --bundles deb,rpm,appimage` and `dev/test-installers.sh`.
 4. `OPS_IMAGE=ops-android dev/run.sh npm run tauri android build -- --apk` and `dev/sign-apk.sh`.
 5. Hand out the files from `target/toolchain/release/bundle/` and `target/Ops_android_universal.apk`.
 
@@ -407,7 +468,10 @@ Each release:
 
 The workflow can also be started by hand (`workflow_dispatch`); with no tag,
 `tauri-action` has no release to attach files to, so use a tag for real
-releases. CI uses Rust `stable`, while local builds pin Rust 1.100.0.
+releases. CI uses Rust `stable`, while local builds pin Rust 1.100.0. A first
+`keeper` job runs `dev/build-keeper.sh --no-docker` on Ubuntu and passes
+`target/keeper/` as an artifact to the desktop and Android jobs, so every
+installer embeds nt-keeper.
 
 Without code signing, users will see warnings: Windows SmartScreen ("unknown
 publisher"; choose "More info → Run anyway") and macOS Gatekeeper (right-click
@@ -440,12 +504,19 @@ publisher"; choose "More info → Run anyway") and macOS Gatekeeper (right-click
 | Upload fails "... already exists" | Uploads never overwrite. Rename or delete the remote file first. |
 | Docker view: "permission denied … docker.sock" | The SSH user isn't in the `docker` group. On the server: `sudo usermod -aG docker $USER`, then disconnect and reconnect. Ops never uses `sudo` itself. |
 | Logs view: a file or the journal says the user can't read it | Add the SSH user to the log groups: `sudo usermod -aG adm,systemd-journal $USER`, then reconnect. |
-| Cron save: "Crontab changed on the server — reload" | Someone (or the alert install) changed the crontab since the view loaded it. Reload and redo the change; nothing was written. The previous versions are in `~/.ops/crontab.bak.*` on the server. |
+| Cron save: "Crontab changed on the server — reload" | Someone (or the alert install) changed the crontab since the view loaded it. Reload and redo the change; nothing was written. The previous versions are in `~/.nanotunnel/cron-backups/crontab.bak.*` on the server (older versions used `~/.ops/crontab.bak.*`; an alert reinstall moves them). |
 | Cron or Alerts: "crontab is not installed on this server" | Install `cron` (Debian/Ubuntu) or `cronie` (RHEL/Fedora/Arch). On the test sshd see "Test SSH servers". |
 | On-server alert test: "neither curl nor wget is installed" | Install `curl` (or `wget`) on the server. |
 | No OS notification for an alert (toast shows) | The OS denied notification permission, or the plugin isn't available on that platform. In-app toasts and history still work. Alert settings → "Test notification" checks it. |
 | In-app alerts silent while minimized | Expected for servers that only follow the global default: polling pauses when minimized. Set that server's mode to In app or Both explicitly (Alerts view) to keep 15 s polling, or use On server. |
 | Disk alert never fires in app | In-app disk checks only get data while that server's Dashboard is open (disks are sampled every 60 s in foreground only). Use On server mode for disks. |
+| "nt-keeper not built (run dev/build-keeper.sh)" | The app was built without `target/keeper/`. Run `dev/build-keeper.sh`, then rebuild the app. |
+| Styled shell install: "… failed verification (SHA-256 …)" for oh-my-zsh | GitHub regenerated the codeload tarball of the pinned commit, so its hash changed. Check the new file, then update `OMZ` (sha256, size) in `crates/ssh-core/src/nthome.rs`. For oh-my-posh compare with the release's `checksums.txt`. |
+| Styled shell install: "could not download … (is this computer online?)" | The **app's** computer downloads oh-my-posh / oh-my-zsh (the server needs no internet). Check its network/proxy. Verified files are kept in `<app data>/cache/nthome`. |
+| "persistent sessions/styled shell need a Linux server (x86_64, aarch64, armv7)" | `uname -sm` reported another OS or architecture. Use tmux/screen there. |
+| Setting up nanoTunnel on a server hangs ~10 s before anything happens | The server has no SFTP subsystem; detecting that waits for the russh-sftp init timeout. The exec fallback then works normally. |
+| Styled shell shows the old prompt or no oh-my-posh | Your own rc runs a prompt nanoTunnel doesn't neutralise. Guard it with `[ -z "$NANOTUNNEL_SHELL" ] && …`, or untick "load my rc" in Shell look. Open tabs keep their shell: open a new tab after changing the look. |
+| An "are you sure?" was skipped, or a dialog never appeared | Someone used `window.confirm` / `alert` / `prompt`. In the Tauri webview they are not real dialogs (WebKitGTK returns "yes" without showing anything). Use `ask()` from `src/ask.ts` (native dialog, capability `dialog:allow-message`). |
 | Android: anything | Untested on a real device (no KVM here, so no emulator). Expect gaps: no keychain, no SSH agent, file downloads likely fail (needs the Storage Access Framework). |
 | Android build or `dev/sign-apk.sh` can't find SDK platform 37 / `build-tools/37.0.0` | Your `ops-android` image predates the SDK bump (it used to install platform 34). Rebuild it: `docker build -t ops-android dev/android`. The SDK level must match in all of: `compileSdk`/`targetSdk` in `src-tauri/gen/android/app/build.gradle.kts`, `sdkmanager` in `dev/android/Dockerfile` and `.github/workflows/release.yml`, and `BT=` in `dev/sign-apk.sh`. |
 
@@ -469,13 +540,18 @@ From the README roadmap and the code:
 | Logs view: `/var/log` tail/follow over SFTP, systemd journal view and `journalctl -f` follow, download | Cron daemon and `curl` not in the test sshd image (see "Test SSH servers") |
 | Cron view: edit user crontab with backups and conflict check, run now, system jobs (read-only), systemd timers | No `sudo`: root's crontab, other users' jobs, root-only logs and `docker` without group membership are out of reach |
 | Alerts: in-app rules + OS notifications, opt-in on-server script via cron to Slack/Telegram/webhook (probes `alerts_probe`, `cron_probe`) | Alerts: if a server is removed while disconnected, its on-server script stays (Ops warns) |
+| nanoTunnel home `~/.nanotunnel`: everything on a server in one folder, one-click removal, legacy `~/.ops` migration (probe `nthome_probe`) | oh-my-zsh is pinned to a codeload tarball hash; if GitHub regenerates it, installs fail verification until `OMZ` is updated |
+| Persistent sessions via nanoTunnel's own `nt-keeper` (tmux/screen fallback; probes `keeper_probe`, `persist_probe`) | nt-keeper: primary screen not replayable while an alt-screen app runs; no reflow on width change; environment comes from the first attach |
+| Styled shell (zsh + oh-my-zsh + oh-my-posh, bash fallback; user rc files loaded first) | Servers without SFTP: ~10 s delay detecting that before the exec fallback |
+| Native confirmations via `ask()` (all 20 former `window.confirm` call sites) | `prompt()` still used in `FileManager.tsx` (New folder, Rename) and `alert()` in `App.tsx` (import error): probably broken the same way in the webview |
 
 Other things to know:
 
 * No git commits and no remote yet; all files are staged.
 * No frontend tests; Rust unit tests cover `metrics-core` parsing/maths and
   pure helpers in `ssh-core` (including the cron, docker, logs, sysinfo and
-  alerts parsers, and the alert script/install commands against a fake
-  `crontab`). End-to-end checks are the probe examples and
+  alerts parsers, the alert script/install commands against a fake
+  `crontab`, and the `nthome` status/upload scripts), plus `nt-keeper`'s
+  protocol and redraw. End-to-end checks are the probe examples and
   `dev/gui.sh` screenshots, both run by hand.
 * The CI workflow runs Rust tests only (no typecheck, clippy or probes).

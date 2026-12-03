@@ -1,0 +1,2 @@
+# nanoTunnel styled zsh (~/.nanotunnel/shell/zsh/.zprofile). Managed file.
+[[ ${NT_INCLUDE_USER_RC:-1} == 1 ]] && _nt_source $NT_USER_ZDOTDIR/.zprofile

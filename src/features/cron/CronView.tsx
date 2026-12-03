@@ -7,6 +7,7 @@ import {
   cronApi, fmtIn, fmtServerTime,
 } from "./api";
 import "./cron.css";
+import { ask } from "../../ask";
 
 const g = (cp: number) => String.fromCodePoint(cp);
 const GLYPH = { play: g(0xf04b), copy: g(0xf0c5), bell: g(0xf0f3), cog: g(0xf013), caret: g(0xf0da), caretDown: g(0xf0d7) };
@@ -94,7 +95,7 @@ export function CronView({ serverId }: { serverId: string }) {
 
   const runNow = async (job: CronJob) => {
     if (!user) return;
-    if (!confirm(`Run this job now as ${user.user}?\n\n${job.command}\n\nIt runs with a 300 s limit; output is shown when it finishes.`)) return;
+    if (!(await ask(`Run this job now as ${user.user}?\n\n${job.command}\n\nIt runs with a 300 s limit; output is shown when it finishes.`, { ok: "Run", danger: false }))) return;
     setRunning({ job, result: null, error: "" });
     try {
       const result = await cronApi.run(serverId, job.command, user.env);
@@ -241,7 +242,7 @@ export function CronView({ serverId }: { serverId: string }) {
                               </button>
                               <button title="Duplicate" disabled={busy} onClick={() => act({ kind: "duplicate", line: j.line })}>{GLYPH.copy}</button>
                               <button title="Delete" className="danger" disabled={busy}
-                                onClick={() => confirm(`Delete this cron job?\n\n${j.schedule} ${j.command}\n\nA backup of the crontab is kept in ~/.ops/.`) && act({ kind: "delete", line: j.line })}>
+                                onClick={async () => (await ask(`Delete this cron job?\n\n${j.schedule} ${j.command}\n\nA backup of the crontab is kept in ~/.nanotunnel/cron-backups/.`, { ok: "Delete" })) && act({ kind: "delete", line: j.line })}>
                                 <I n="trash" />
                               </button>
                             </>

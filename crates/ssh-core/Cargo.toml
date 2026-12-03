@@ -14,3 +14,9 @@ tokio.workspace = true
 tracing.workspace = true
 russh = "0.65"
 russh-sftp = "4"
+# nanoTunnel home: download pinned oh-my-posh / oh-my-zsh on the client, verify, gzip for upload.
+# rustls (aws-lc-rs, already used by russh) with webpki roots: no OpenSSL, same on every OS incl. Android.
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+webpki-root-certs = "1"
+sha2 = "0.10"
+flate2 = "1"

@@ -3,6 +3,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useState } from "react";
 import { api, errorText, Listing, Progress, RemoteEntry } from "../api";
 import { fileIcon, I } from "../icons";
+import { ask } from "../ask";
 
 const fmtSize = (b: number) => {
   const u = ["B", "K", "M", "G", "T"];
@@ -51,7 +52,7 @@ function Editor({ serverId, path, onClose }: { serverId: string; path: string; o
     }
     setSaving(false);
   };
-  const close = () => (!dirty || confirm("Discard unsaved changes?")) && onClose();
+  const close = async () => (!dirty || (await ask("Discard unsaved changes?", { ok: "Discard" }))) && onClose();
   return (
     <div className="modal-backdrop">
       <div className="modal editor">
@@ -216,8 +217,8 @@ export function FileManager({ serverId }: { serverId: string }) {
               const n = prompt("Rename to", sel.name);
               if (n && n !== sel.name) run(() => api.rename(serverId, sel.path, n));
             }}><I n="pencil" /> Rename</button>
-            <button className="danger" onClick={() =>
-              confirm(`Delete ${sel.name}?${sel.kind === "dir" ? " (only empty folders can be deleted)" : ""}`) &&
+            <button className="danger" onClick={async () =>
+              (await ask(`Delete ${sel.name}?${sel.kind === "dir" ? " (only empty folders can be deleted)" : ""}`, { ok: "Delete" })) &&
               run(() => api.remove(serverId, sel.path))
             }><I n="trash" /> Delete</button>
           </>

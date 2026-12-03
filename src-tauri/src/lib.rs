@@ -6,6 +6,8 @@ mod cron;
 mod docker;
 mod files;
 mod logs;
+mod nthome;
+mod persist;
 mod procs;
 mod secrets;
 mod servers;
@@ -140,9 +142,22 @@ async fn terminal_open(
     cols: u32,
     rows: u32,
     on_output: Channel<InvokeResponseBody>,
+    persist: Option<String>,
+    styled: Option<bool>,
 ) -> CmdResult<u64> {
     let s = session(&state, &server_id)?;
-    let mut term = s.open_terminal(cols, rows).await.map_err(|e| e.to_string())?;
+    let styled = styled.unwrap_or(false);
+    // `persist`: run inside that session (nt-keeper if installed in ~/.nanotunnel,
+    // else tmux/screen; attach, or create it). Closing this terminal only
+    // detaches; the session keeps running. `styled`: the shell is
+    // ~/.nanotunnel/shell/start.sh (falls back to the login shell, with a note).
+    let cmd = match &persist {
+        Some(name) if !ssh_core::persist::valid_name(name) => return Err("invalid session name".into()),
+        Some(name) => Some(ssh_core::persist::attach_command_ex(name, cols, rows, styled)),
+        None if styled => Some(ssh_core::nthome::styled_shell_command()),
+        None => None,
+    };
+    let mut term = s.open_terminal_cmd(cols, rows, cmd.as_deref()).await.map_err(|e| e.to_string())?;
     let id = state.next_term.fetch_add(1, Ordering::Relaxed);
     state.reg.lock().unwrap().terminals.insert(id, term.input.clone());
     tokio::spawn(async move {
@@ -354,6 +369,13 @@ pub fn run() {
             alerts::alerts_server_test,
             procs::procs_sample,
             procs::procs_stop,
+            persist::persist_list,
+            persist::persist_kill,
+            nthome::nthome_status,
+            nthome::nthome_install,
+            nthome::nthome_configure,
+            nthome::nthome_remove,
+            nthome::nthome_themes,
         ])
         .run(tauri::generate_context!())
         .expect("error while running nanoTunnel");

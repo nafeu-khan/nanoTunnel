@@ -13,6 +13,8 @@ export interface ServerProfile {
   /** Id of another saved server to connect through (like `ssh -J`). */
   jumpVia?: string | null;
   tunnels?: TunnelSpec[];
+  /** New shells start the styled shell from ~/.nanotunnel (set up from "Shell look"). */
+  styledShell?: boolean;
 }
 
 export interface TunnelSpec {
@@ -89,6 +91,46 @@ export interface Progress {
   total: number;
 }
 
+/** Persistent shells: nanoTunnel's own nt-keeper in ~/.nanotunnel, else tmux or GNU screen. */
+export interface PersistSession {
+  name: string;
+  attached: number; // clients attached right now (0 = detached, still running)
+  windows: number | null;
+  created: number | null; // unix seconds
+  activity: number | null;
+}
+export interface PersistInfo {
+  tool: "nanotunnel" | "tmux" | "screen" | null;
+  sessions: PersistSession[];
+}
+
+/** Styled-shell settings, stored on the server in ~/.nanotunnel/shell/config. */
+export interface ShellConfig {
+  style: "styled" | "default";
+  prefer: "zsh" | "bash";
+  theme: string;
+  include_user_rc: boolean;
+}
+/** What nanoTunnel has placed in ~/.nanotunnel on a server (one exec to find out). */
+export interface NtHomeStatus {
+  installed: boolean;
+  version: string | null;
+  up_to_date: boolean;
+  os: string;
+  arch: string | null;
+  supported: boolean; // Linux on x86_64 / aarch64 / armv7
+  keeper: boolean; // nt-keeper present (persistent sessions without tmux)
+  shell: boolean; // styled shell present
+  size_kb: number;
+  sessions: number; // running nt-keeper sessions
+  config: ShellConfig | null;
+}
+export interface InstallProgress {
+  step: string;
+  done: number;
+  total: number;
+}
+
 /** Per-program usage tree (procs_sample). Only sampled while a usage panel is open. */
 export interface UsageNode {
   id: string;
@@ -119,8 +161,10 @@ export const api = {
   disconnect: (serverId: string) => invoke<void>("ssh_disconnect", { serverId }),
   answerHostKey: (id: number, accept: boolean) => invoke<void>("hostkey_answer", { id, accept }),
 
-  openTerminal: <T,>(serverId: string, cols: number, rows: number, onOutput: Channel<T>) =>
-    invoke<number>("terminal_open", { serverId, cols, rows, onOutput }),
+  /** With `persist`, the shell runs inside that tmux/screen session (attach or create). */
+  /** `styled` starts ~/.nanotunnel/shell/start.sh instead of the plain login shell. */
+  openTerminal: <T,>(serverId: string, cols: number, rows: number, onOutput: Channel<T>, persist?: string, styled?: boolean) =>
+    invoke<number>("terminal_open", { serverId, cols, rows, onOutput, persist: persist ?? null, styled: styled ?? null }),
   writeTerminal: (id: number, data: string) => invoke<void>("terminal_write", { id, data }),
   resizeTerminal: (id: number, cols: number, rows: number) => invoke<void>("terminal_resize", { id, cols, rows }),
   closeTerminal: (id: number) => invoke<void>("terminal_close", { id }),
@@ -152,6 +196,18 @@ export const api = {
   startTunnel: (serverId: string, spec: TunnelSpec) => invoke<TunnelEntry>("tunnel_start", { serverId, spec }),
   stopTunnel: (id: number) => invoke<void>("tunnel_stop", { id }),
   listTunnels: (serverId: string) => invoke<TunnelEntry[]>("tunnel_list", { serverId }),
+
+  /** One exec, on demand: which of tmux/screen exists and its sessions. */
+  persistList: (serverId: string) => invoke<PersistInfo>("persist_list", { serverId }),
+  persistKill: (serverId: string, name: string) => invoke<void>("persist_kill", { serverId, name }),
+
+  /** ~/.nanotunnel on the server: everything nanoTunnel ever places there, removable in one go. */
+  nthomeStatus: (serverId: string) => invoke<NtHomeStatus>("nthome_status", { serverId }),
+  nthomeInstall: (serverId: string, components: ("keeper" | "shell")[], config: ShellConfig | null, onProgress: Channel<InstallProgress>) =>
+    invoke<NtHomeStatus>("nthome_install", { serverId, components, config, onProgress }),
+  nthomeConfigure: (serverId: string, config: ShellConfig) => invoke<void>("nthome_configure", { serverId, config }),
+  nthomeRemove: (serverId: string) => invoke<void>("nthome_remove", { serverId }),
+  nthomeThemes: () => invoke<string[]>("nthome_themes"),
 
   /** Starts the server-side /proc reader on first use (one persistent bash, builtins only). */
   procsSample: (serverId: string) => invoke<ProcUsage>("procs_sample", { serverId }),

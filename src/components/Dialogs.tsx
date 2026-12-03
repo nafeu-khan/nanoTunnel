@@ -3,10 +3,12 @@ import { FormEvent, useEffect, useState } from "react";
 import { api, errorText, HostKeyRequest, ImportedHost, ServerProfile } from "../api";
 import { useStore } from "../store";
 
-function Modal({ title, children, onClose }: { title: string; children: React.ReactNode; onClose?: () => void }) {
+export function Modal({ title, children, onClose, className }: {
+  title: string; children: React.ReactNode; onClose?: () => void; className?: string;
+}) {
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
-      <div className="modal" role="dialog" aria-label={title}>
+      <div className={className ? `modal ${className}` : "modal"} role="dialog" aria-label={title}>
         <h2>{title}</h2>
         {children}
       </div>

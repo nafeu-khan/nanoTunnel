@@ -8,8 +8,10 @@ and releasing, see [RUNBOOK.md](RUNBOOK.md).
 > Internal identifiers keep the old working name *ops* on purpose and must not be
 > renamed casually: the bundle id `com.ops.workstation` decides where saved servers,
 > known_hosts and keychain entries live (changing it "loses" them for existing users),
-> `~/.ops/` and the `# ops-alert` cron marker are already installed on users' servers,
-> and crate/package names (`ops-desktop`, `ssh-core`) are just build names.
+> and crate/package names (`ops-desktop`, `ssh-core`) are just build names. On servers
+> the old name is retired: files live in `~/.nanotunnel` and the alert cron marker is
+> `# nanotunnel-alert`. The legacy `~/.ops/` and `# ops-alert` written by older versions
+> are still recognised and migrated on reinstall (see "nanoTunnel home" below).
 
 ## Overview
 
@@ -30,7 +32,7 @@ It has three layers:
    network rates.
 
 The main design rule: **monitoring must cost the monitored server almost
-nothing**. Nothing is installed on the server (agentless). Each server gets
+nothing**. Monitoring installs nothing on the server (agentless). Each server gets
 **one** SSH connection, and terminals, SFTP, metrics and tunnels are all
 *channels* inside it. Metrics are read from `/proc` over the SFTP channel that
 is already open, so a sample starts no process on the server. All maths is done
@@ -39,10 +41,14 @@ on the client.
 The management views (System, Docker, Logs, Cron, Alerts) follow the same
 rule: they run a command on the server only when you open the view or click
 something, never on a timer unless you tick an "auto 5s" box (see "On-demand
-views and server load" below). Two features **write to the server**, and only
-when you ask: the Cron view edits your user crontab, and the opt-in "On server"
-alert mode installs a small script plus a crontab line under `~/.ops/`. With
-"On server" alerts off (the default), nothing is installed.
+views and server load" below). Some features **write to the server**, and only
+when you ask: the Cron view edits your user crontab (backups in
+`~/.nanotunnel/cron-backups/`), the opt-in "On server" alert mode installs a
+small script plus a crontab line, and the opt-in persistent sessions
+(`nt-keeper`) and styled shell are set up from the "nanoTunnel on <server>"
+dialog. Everything nanoTunnel places on a server lives under `~/.nanotunnel`
+(0700), so "Remove nanoTunnel from this server" takes all of it away again. If
+none of these is used (the default), nothing is installed.
 
 ## Architecture
 
@@ -59,14 +65,15 @@ alert mode installs a small script plus a crontab line under `~/.ops/`. With
 │        │  hidden)   │              │                                                        │
 │  ┌─────┴────────────┴──────────────┴────────────────────────────────────────────────────┐  │
 │  │ Tauri shell (src-tauri/src): lib.rs commands + Registry, servers.rs, secrets.rs,     │  │
-│  │ files.rs, sysinfo.rs, docker.rs, logs.rs, cron.rs, alerts.rs (+ notification plugin).│  │
+│  │ files.rs, sysinfo.rs, docker.rs, logs.rs, cron.rs, alerts.rs, persist.rs, nthome.rs  │  │
+│  │ (+ dialog and notification plugins).                                                 │  │
 │  │ Registry maps server id → SshSession, terminal id → input, monitors, tunnels         │  │
 │  └─────────────────────────────────────┬────────────────────────────────────────────────┘  │
 │                                        │ Rust calls                                         │
 │  ┌─────────────────────────────────────▼────────────────────────────────────────────────┐  │
 │  │ ssh-core: SshSession (session.rs) + hostkey, terminal, monitor, files, tunnel,       │  │
-│  │ sysinfo, docker, logs, cron, alerts, ssh_config.  metrics-core: /proc parsers +      │  │
-│  │ Sampler (rates computed here)                                                        │  │
+│  │ sysinfo, docker, logs, cron, alerts, persist, procs, nthome, ssh_config.             │  │
+│  │ metrics-core: /proc parsers + Sampler (rates computed here)                          │  │
 │  └─────────────────────────────────────┬────────────────────────────────────────────────┘  │
 └────────────────────────────────────────┼────────────────────────────────────────────────────┘
                                          │  ONE TCP connection / one SSH session per server
@@ -82,6 +89,9 @@ alert mode installs a small script plus a crontab line under `~/.ops/`. With
 │                                         journalctl, crontab, ...)                          │
 │  direct-tcpip channel                 → one per forwarded TCP connection (tunnels), and   │
 │                                         one per server reached THROUGH this one (jump host)│
+│  ~/.nanotunnel (opt-in, 0700)         → nt-keeper daemons (one per persistent session),    │
+│                                         styled-shell files, alert script, crontab backups; │
+│                                         written over SFTP (exec fallback without SFTP)     │
 └─────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -99,7 +109,7 @@ Tauri terms used in this document:
 | Channel | A one-way stream from Rust to JS, passed as a command argument (`Channel<T>`). Used for terminal output, monitor events, transfer progress and followed log lines (Logs view, Docker container logs). |
 | Event | A global broadcast (`app.emit` / `listen`). Used for `hostkey-prompt` and `window-hidden`. |
 | Capability | `src-tauri/capabilities/default.json`: which built-in Tauri/plugin APIs the window may use. |
-| Plugin | A Tauri add-on with a Rust part (`.plugin(...)` in `lib.rs`) and an npm part. Ops uses `tauri-plugin-dialog` (file pickers) and `tauri-plugin-notification` 2.8.1 (OS notifications for alerts). |
+| Plugin | A Tauri add-on with a Rust part (`.plugin(...)` in `lib.rs`) and an npm part. Ops uses `tauri-plugin-dialog` (file pickers, and the native yes/no dialog behind `src/ask.ts`) and `tauri-plugin-notification` 2.8.1 (OS notifications for alerts). |
 
 ## Directory tree
 
@@ -108,7 +118,8 @@ are not shown (see the end of this section).
 
 ```
 ops/
-├── Cargo.toml                 Rust workspace: members metrics-core, ssh-core, src-tauri; shared dep versions
+├── Cargo.toml                 Rust workspace: members metrics-core, ssh-core, nt-keeper, src-tauri; shared dep
+│                              versions; [profile.keeper] (opt-level z, LTO, strip, panic=abort) for nt-keeper
 ├── Cargo.lock
 ├── package.json               npm scripts (dev, build, typecheck, tauri) and pinned JS deps
 ├── package-lock.json
@@ -124,7 +135,18 @@ ops/
 │   │   └── src/
 │   │       ├── lib.rs         TICK_FILES, Snapshot, Metrics, DiskUsage, Sampler (delta/rate maths)
 │   │       └── parse.rs       parse_uptime/stat/meminfo/loadavg/net_dev/mounts
+│   ├── nt-keeper/             nanoTunnel's session keeper, runs ON SERVERS (static musl; dev/build-keeper.sh)
+│   │   └── src/
+│   │       ├── main.rs        CLI (attach/list/kill/version); its header documents the wire protocol
+│   │       ├── proto.rs       Frames: [type u8][len u32 BE][payload], ≤ 1 MiB
+│   │       ├── client.rs      attach / list / kill (the short-lived side)
+│   │       ├── daemon.rs      Per-session daemon: PTY + shell, one poll() loop, clients on run/NAME.sock
+│   │       ├── redraw.rs      vt100 model → redraw on attach (scrollback, screen, cursor, modes, title)
+│   │       └── sys.rs         Thin libc wrappers (Linux only)
 │   └── ssh-core/              All SSH logic (russh + russh-sftp). Usable without Tauri.
+│       ├── build.rs           Embeds target/keeper/<arch>/nt-keeper (empty placeholder if not built)
+│       ├── assets/nthome/     Files installed into ~/.nanotunnel: shell/start.sh, shell/zsh/{zshenv,zprofile,
+│       │                      zshrc,zlogin}, shell/bash/bashrc, themes/*.omp.json (5), licenses/
 │       ├── src/
 │       │   ├── lib.rs         Module list + public re-exports
 │       │   ├── error.rs       Error enum (one place for all user-visible error texts)
@@ -136,11 +158,13 @@ ops/
 │       │   ├── tunnel.rs      Local port forwarding (ssh -L) with traffic counters
 │       │   ├── ssh_config.rs  Reads ~/.ssh/config for the Import dialog
 │       │   ├── sysinfo.rs     System view: OS/hardware inventory, listening ports, interfaces, ps, kill, systemd services
+│       │   ├── persist.rs     Persistent shells: nt-keeper → tmux → screen attach-or-create script, list, kill
 │       │   ├── procs.rs       Dashboard "Usage by program": on-demand /proc reader (one persistent bash, builtins only), grouping
 │       │   ├── docker.rs      Docker view: docker CLI over exec (containers, stats, logs, images, volumes, networks, compose)
 │       │   ├── logs.rs        Logs view: /var/log discovery, tail and follow over SFTP; journalctl view/follow
 │       │   ├── cron.rs        Cron view: crontab parser/scheduler, safe crontab edit with backups, run now, systemd timers
-│       │   └── alerts.rs      "On server" alerts: the alert.sh script, its config, install/uninstall/status/test
+│       │   ├── alerts.rs      "On server" alerts: the alert.sh script, its config, install/uninstall/status/test
+│       │   └── nthome.rs      ~/.nanotunnel: status, install/upgrade (client download + upload), shell config, remove
 │       └── examples/          Command-line probes against a real server (see RUNBOOK)
 │           ├── probe.rs        Runs the monitor N samples, counts processes started on the server
 │           ├── files_probe.rs  End-to-end SFTP file-manager check
@@ -149,18 +173,23 @@ ops/
 │           ├── jump_probe.rs   Connect to a target through a jump host, run hostname on both
 │           ├── hostkey_probe.rs Host keys: known key silent, key-type change refused, pinned type asked first
 │           ├── sysinfo_probe.rs System view backend: inventory, interfaces, processes, services
+│           ├── persist_probe.rs Persistent shells: survive close + disconnect, reattach, kill (tmux and screen;
+│           │                    nt-keeper instead if ~/.nanotunnel/bin/nt-keeper exists on the server)
 │           ├── procs_probe.rs   Usage-by-program reader: grouping, CPU deltas, constant process count
 │           ├── docker_probe.rs  Docker view backend, read-only (never changes containers)
 │           ├── logs_probe.rs    Log discovery, tail, follow, journal
 │           ├── cron_probe.rs    Cron load/edit/backup/run; `--fake` adds a stand-in crontab for servers without cron
-│           └── alerts_probe.rs  On-server alerts: status, test, install, reinstall, uninstall
+│           ├── alerts_probe.rs  On-server alerts: status, test, install, reinstall, uninstall
+│           ├── keeper_probe.rs  nt-keeper end to end: detach/reattach, redraw, resize, alt-screen, kill, idle cost
+│           └── nthome_probe.rs  ~/.nanotunnel install → styled PTY → persistent styled session → remove
 │
 ├── src-tauri/                 The Tauri app crate (package "ops-desktop", lib "ops_desktop_lib")
 │   ├── Cargo.toml             Deps: tauri 2, tauri-plugin-dialog, tauri-plugin-notification, ssh-core, serde_json, keyring 4 (desktop only)
 │   ├── build.rs               tauri_build::build()
 │   ├── tauri.conf.json        App name, identifier com.ops.workstation, window, CSP, bundle icons
 │   ├── capabilities/
-│   │   └── default.json       Window "main" may use core:default + dialog open/save + notification:default only
+│   │   └── default.json       Window "main" may use core:default + dialog open/save/message + notification:default
+│   │                          (+ webview zoom) only
 │   ├── icons/                 App icons for every platform (generated)
 │   ├── gen/android/           Generated Android Gradle project (committed; see below)
 │   └── src/
@@ -171,27 +200,32 @@ ops/
 │       ├── secrets.rs         OS keychain get/set/delete (stubs on Android/iOS)
 │       ├── files.rs           File-manager + ~/.ssh/config import commands, throttled progress
 │       ├── sysinfo.rs         sysinfo_* commands; decodes `ip -j addr` JSON
+│       ├── persist.rs         persist_list / persist_kill
 │       ├── procs.rs           procs_sample / procs_stop; one ProcWatch per server, closed after 30 s idle
 │       ├── docker.rs          docker_* commands; registry of running `docker logs -f` streams
 │       ├── logs.rs            logs_* commands; registry of running follow streams
 │       ├── cron.rs            cron_* commands
-│       └── alerts.rs          alerts_* commands; alerts.json load/save (0600)
+│       ├── alerts.rs          alerts_* commands; alerts.json load/save (0600)
+│       └── nthome.rs          nthome_* commands; download cache <app data>/cache/nthome
 │
 ├── src/                       Frontend (React 18 + TypeScript)
 │   ├── main.tsx               Waits ≤1.5 s for the bundled font, then renders <App/>
 │   ├── App.tsx                Layout: sidebar server list, toolbar, view switch, connect logic, starts the alert engine
 │   ├── store.ts               zustand store: servers, per-server live state, poll-mode decisions
 │   ├── api.ts                 Typed wrappers for the core Tauri commands + shared TS types
+│   ├── ask.ts                 ask(): native yes/no dialog. Never use window.confirm/alert/prompt
 │   ├── icons.tsx              Nerd Font icon glyphs (<I n="..."/>), file-type icons
 │   ├── styles.css             Shared styling (dark theme, layout, narrow/phone layout)
 │   ├── assets/fonts/          JetBrains Mono Nerd Font (OFL licence), bundled for offline use
 │   ├── components/
 │   │   ├── TerminalView.tsx   One xterm.js terminal bound to one PTY channel; touch key bar
 │   │   ├── Dashboard.tsx      Gauges, charts, per-core bars, network (compact/all), filesystems
+│   │   ├── PersistentSessions.tsx "Sessions" menu (start/attach/end sessions, "Set up…") + reattach banner on connect
 │   │   ├── UsageBreakdown.tsx "Usage by program" tree in the CPU/Memory cards + useProcUsage polling hook
 │   │   ├── FileManager.tsx    SFTP browser, transfers with progress, built-in text editor
 │   │   ├── Tunnels.tsx        Port-forward list/form, live counters
-│   │   └── Dialogs.tsx        ServerForm, ConnectDialog, ImportDialog, HostKeyDialog
+│   │   ├── ServerHome.tsx     "nanoTunnel on <server>" dialog: sessions setup, shell look, status, remove
+│   │   └── Dialogs.tsx        Modal (exported), ServerForm, ConnectDialog, ImportDialog, HostKeyDialog
 │   └── features/              Newer views, one folder each: own api.ts (invoke wrappers + types) and CSS
 │       ├── sysinfo/           SystemView.tsx (overview, interfaces, processes, services)
 │       ├── docker/            DockerView.tsx + Containers, ContainerDetail (logs/inspect/shell), Stats,
@@ -203,10 +237,11 @@ ops/
 │
 ├── dev/                       Developer tooling (all Docker-based; see RUNBOOK)
 │   ├── run.sh                 Run any command in the toolchain container (CPU/RAM capped)
+│   ├── build-keeper.sh        Build nt-keeper for x86_64/aarch64/armv7 → target/keeper/ (run before the app build)
 │   ├── gui.sh                 Run the built app on a virtual display; click/type/screenshot
 │   ├── test-installers.sh     Install .deb and AppImage in clean Ubuntu containers + screenshot
 │   ├── sign-apk.sh            zipalign + sign the Android APK with the release keystore
-│   ├── toolchain/Dockerfile   Image "ops-toolchain": Ubuntu 24.04, Rust 1.100.0, Node 22, Tauri libs
+│   ├── toolchain/Dockerfile   Image "ops-toolchain": Ubuntu 24.04, Rust 1.100.0, Node 22, Tauri libs, musl targets
 │   ├── android/Dockerfile     Image "ops-android": ops-toolchain + JDK 17 + Android SDK/NDK
 │   ├── sshd/                  Throwaway OpenSSH test servers (Dockerfile + run.sh)
 │   └── linux-build/           Older build container that reuses the HOST's ~/.cargo (LEGACY, do not use)
@@ -227,6 +262,7 @@ Not in git (ignored), but you will see them on disk:
 | Path | What it is |
 |---|---|
 | `target/toolchain/` | Cargo output from `dev/run.sh` (debug/, release/, Android triples, `release/bundle/{deb,rpm,appimage}`) |
+| `target/keeper/` | `{x86_64,aarch64,armv7}/nt-keeper` + `SHA256SUMS` from `dev/build-keeper.sh`. `crates/ssh-core/build.rs` embeds them into the app (override the folder with `NT_KEEPER_DIR`); if missing, the app builds but installing the keeper fails with "nt-keeper not built (run dev/build-keeper.sh)". |
 | `target/gui-shots/`, `target/installer-tests/` | Screenshots from `dev/gui.sh` and `dev/test-installers.sh` |
 | `target/Ops_android_universal.apk` | Signed APK from `dev/sign-apk.sh` |
 | `target/linux-docker/`, `target/debug/` | Output of older build paths (safe to delete) |
@@ -234,6 +270,7 @@ Not in git (ignored), but you will see them on disk:
 | `.cache/gui-home/` | `$HOME` of the GUI test container: app data, `app.log` |
 | `.cache/android-release.jks`, `.cache/android-ks-pass` | **Android signing key and its password. Back these up.** |
 | `.cache/agent-test/` | Test SSH keys for agent-auth tests |
+| `.cache/nthome-probe-cache/` | oh-my-posh / oh-my-zsh downloads of `nthome_probe` (the app uses `<app data>/cache/nthome`) |
 | `node_modules/`, `dist/` | npm packages; built frontend (embedded into the Rust binary at build time) |
 | `src-tauri/gen/schemas/` | Generated Tauri capability schemas |
 
@@ -253,11 +290,33 @@ edit it. Settings worth knowing: `applicationId`/namespace `com.ops.workstation`
 | `lib.rs` | `TICK_FILES` = the five files read every sample: `/proc/uptime`, `/proc/stat`, `/proc/meminfo`, `/proc/loadavg`, `/proc/net/dev`. `Snapshot::parse` turns their text into numbers. `Sampler::push(snapshot)` compares with the previous snapshot and returns `Metrics` (CPU %, per-core %, memory, load, per-interface rx/tx bytes/s, blocked processes). The time between samples is taken from the **server's** `/proc/uptime`, so network delay does not distort rates. Uptime going backwards (reboot) resets the baseline. The first sample has `cpu_percent: None`. `DiskUsage` is the disk row type. |
 | `parse.rs` | One parser per file. `parse_net_dev` skips `lo`. `parse_mounts` returns real filesystems from `/proc/mounts`, deduplicated by device (bind mounts and btrfs subvolumes count once). |
 
+### crates/nt-keeper
+
+Runs **on servers**, not in the app: a minimal tmux/dtach replacement so
+persistent sessions need nothing but this one file in `~/.nanotunnel/bin/`.
+Static musl binaries (x86_64 551,000 B, aarch64 491,696 B, armv7 523,332 B),
+built by `dev/build-keeper.sh`. Idle cost: about 600 KB RSS and 0 CPU per
+session (`poll()` without timers, one housekeeping wake-up every 10 min).
+
+| File | What it does |
+|---|---|
+| `main.rs` | CLI: `attach NAME [--cols N --rows N] [-- CMD...]` (connect to `$NT_HOME/run/NAME.sock`; if nobody listens, bind it, which is the lock, then double-fork + setsid a daemon that runs CMD, default the login shell, with `TERM=xterm-256color`, `COLORTERM=truecolor`, `NT_SESSION=NAME`), `list` (JSON array of `{name, pid, clients, created, activity, cmd}`), `kill NAME` (SIGHUP+SIGTERM, SIGKILL after 2 s), `version`. Names `[A-Za-z0-9_-]{1,48}`. `$NT_HOME` defaults to `$HOME/.nanotunnel`; nothing is written outside it (`run/` sockets 0600, `log/keeper.log` truncated past 256 KB). **The header comment is the wire-protocol reference.** |
+| `proto.rs` | Frames `[type u8][len u32 BE][payload]`, payload ≤ 1 MiB. Client → daemon: `H` hello (cols, rows), `D` keyboard data, `W` window size, `X` detach, `Q` query (→ one `I` INFO JSON), `K` kill. Daemon → client: `O` output, `E` exit status, `I` info. |
+| `client.rs` | The short-lived side: `attach` relays the local terminal to the socket, `list`, `kill`. |
+| `daemon.rs` | One daemon per session: owns the PTY and the shell, feeds a vt100 model, serves any number of clients (same output to all; the latest attaching/resizing client sets the size). Every connection's peer uid (`SO_PEERCRED`) must equal its own. A stuck client is throttled, then dropped. Exits when the shell exits and removes its socket. |
+| `redraw.rs` | What a freshly attached client gets: reset, up to 1000 lines of scrollback, the exact screen, cursor, SGR, input modes, title. Alt-screen apps (vi, top) also get a SIGWINCH so they repaint. |
+| `sys.rs` | Thin libc wrappers (PTY, unix sockets, signals); Linux only. |
+
+Limitations: while an alt-screen app runs, the primary screen underneath can't be
+replayed; no reflow when the width changes; the session's environment is the one
+of the first attach. Tests: `dev/run.sh cargo test -p nt-keeper` (8).
+
 ### crates/ssh-core
 
 | File | What it does |
 |---|---|
 | `lib.rs` | Declares modules and re-exports the public API (`SshSession`, `ConnectOptions`, `Auth`, `spawn_monitor`, `PollMode`, `Tier`, ...). |
+| `../build.rs` | Copies `target/keeper/<arch>/nt-keeper` (or `$NT_KEEPER_DIR/<arch>/nt-keeper`) into `OUT_DIR` for `nthome.rs` to embed; a missing file becomes an empty placeholder, so the crate still builds and installing the keeper fails at run time with "nt-keeper not built (run dev/build-keeper.sh)". |
 | `error.rs` | `Error` enum. Its `Display` texts are what the user sees (commands convert errors with `to_string()`). Includes `HostKeyChanged`, `HostKeyRejected`, `AuthFailed`, `Agent`, `Jump`, `Timeout`, `TooLarge`, `NotText`, `Exists`, `InvalidName`. Also collapses OpenSSH's doubled SFTP messages ("Permission denied: Permission denied"). |
 | `session.rs` | `SshSession` = one authenticated connection (cheap to clone, `Arc` inside). `connect_via(opts, known_hosts, prompt, via)` connects directly, or, when `via` is a jump session, opens a `direct-tcpip` channel on it and runs SSH over that stream (`russh::client::connect_stream`); the target session keeps a clone of the jump session alive. `connect()` is `connect_via(..., None)`. Both set keepalive 45 s (max 3 missed), TCP nodelay, connect timeout 15 s, then authenticates. `Auth` variants: `Password`, `KeyFile` (path, `~` expanded, optional passphrase), `KeyPem` (key text; not used by the UI yet), `Agent`. Agent auth: `SSH_AUTH_SOCK` on Unix; on Windows the OpenSSH agent pipe, then Pageant; tries at most 5 agent keys (servers usually allow ~6 attempts total). Channel openers: `sftp()` (opened once, lazily, shared), `open_terminal()`, `open_exec()`, `open_direct_tcpip()`, `exec_capture()` (on-demand only, never on a timer). `user_names()` reads `/etc/passwd` once via SFTP to show owner names. |
 | `hostkey.rs` | `verify()` checks the server key against the app's own `known_hosts` (OpenSSH format): match → accept; unknown → ask via the `HostKeyPrompt` trait and save if accepted; different → `Error::HostKeyChanged` (never auto-accepted); only a key of *another type* known → `Error::HostKeyTypeChanged` (also a hard error: russh reports this case as "unknown", which is what a downgrade attack looks like). `preferred_for()` orders the client's host-key algorithms so the pinned types are asked for first (as OpenSSH does), so a server with several key types presents the trusted one. `AcceptNew` is a prompt that always says yes, used only by the examples. Host certificates are pinned by their key (no CA trust yet). |
@@ -266,12 +325,14 @@ edit it. Settings worth knowing: `applicationId`/namespace `com.ops.workstation`
 | `files.rs` | File-manager methods on `SshSession` (all over the shared SFTP channel): `list_dir` (dirs first, case-insensitive), `is_dir`, `mkdir`, `rename`, `remove` (file, symlink or **empty** dir only; no recursive delete by design), `open_text` (regular files only, ≤ 2 MiB, UTF-8 only; returns `TextFile { content, real_path }`), `save_text(path, content, opened_as)` (refuses if `path` no longer resolves to `opened_as`; atomic temp-file + rename, falls back to in-place write if ownership would change; see "File transfer" for the symlink-safety rules), `read_text`/`write_text` (same without the path check), `download`/`upload` (256 KiB chunks, progress callback; regular files only; upload refuses to overwrite and creates with O_EXCL). |
 | `tunnel.rs` | `forward_local(TunnelSpec)`: listens on a local TCP port (default bind `127.0.0.1`, port 0 = pick free port) and carries each accepted connection over a new `direct-tcpip` channel. Counts active/total/failed connections and bytes in/out. Dropping the `Tunnel` stops it. |
 | `ssh_config.rs` | Parses `~/.ssh/config`: `Host` blocks with `HostName`, `User`, `Port`, `IdentityFile`, defaults from `Host *` and the global section; wildcard patterns and `Match` blocks are skipped. Read-only. |
+| `persist.rs` | Persistent shells. `attach_command_ex(name, cols, rows, styled)` builds ONE `sh -c` script run as the PTY exec, trying in order: **nt-keeper** if `~/.nanotunnel/bin/nt-keeper` exists (`exec nt-keeper attach NAME --cols --rows`), else tmux (create detached if missing, `mouse on` for that session only, `exec tmux attach-session -t =NAME`), else GNU screen (exact-name match via `screen -ls`, reattach or create), else a clear "needs tmux or screen" message and exit 127. With `styled`, a **new** session runs `~/.nanotunnel/shell/start.sh` (if present); existing sessions keep their shell. `list()` is one exec (tool `nanotunnel` / `tmux` / `screen` + sessions with attached clients/windows/created/activity); `kill()` ends one; both prefer the keeper. Names: `[A-Za-z0-9_-]` (the UI forbids dots: tmux and nt-keeper turn them into `_`). Closing the PTY channel detaches the client; the session keeps running. |
 | `procs.rs` | Dashboard "Usage by program". `ProcWatch::start()` opens **one** persistent `bash --noprofile --norc` exec (plus a one-time `getconf PAGESIZE`) that blocks on stdin and, per request, dumps the aggregate `cpu` line of `/proc/stat` and every `/proc/<pid>/stat` + one cgroup line with builtins only (0 processes per sample, about 3 ms on a small host). `sample()` computes CPU % per process as a share of the whole machine (Δ utime+stime / Δ total jiffies, same as the gauge; the first sample after a start has `cpu_ready: false`), memory as RSS, and groups into Containers (per container; names from `docker ps` at most once per 60 s, only for unseen ids) / Services (per systemd unit) / User sessions / Other (per program) / Kernel threads (totals only). Closes its channel explicitly on drop (russh doesn't). |
 | `sysinfo.rs` | System view. `sysinfo_inventory()`: OS (`/etc/os-release`), kernel, hostname, uptime, CPU, memory and listening sockets (`/proc/net/{tcp,tcp6,udp,udp6}`), **all by SFTP reads** (one `uname -m` only if the architecture can't be inferred). One exec each, on demand: `sysinfo_interfaces()` (`ip -j addr`, else `ip -o addr`, else `hostname -I`; the JSON is decoded in `src-tauri/src/sysinfo.rs`), `sysinfo_processes()` (GNU `ps -eo ... --sort=-pcpu`, busybox fallback; hides its own probe), `sysinfo_kill(pid, force)` (`kill -TERM` / `-KILL`, pid validated as a number), `sysinfo_services()` (`systemctl list-units --type=service --all`), `sysinfo_service_status(unit)` (`systemctl status -n 30`). Services are shown, not started/stopped. |
 | `docker.rs` | Docker view. Agentless: every operation is one `docker` CLI command over exec (`docker version`, `ps -a`, `stats --no-stream`, `inspect`, `logs`, `images`, `rmi`, `image prune -f`, `system df`, `volume ls`, `network ls`, `compose -p ... up -d/down/restart/pull`), output parsed from `--format '{{json .}}'`. Container actions: start, stop, restart, pause, unpause, remove (`rm` without `-f`, so a running container is refused). Container ids/names are validated before use. `docker_follow_logs()` runs ONE `docker logs -f --tail 0` while the user follows. `DockerError` turns "permission denied ... docker.sock" into a hint (add the user to the `docker` group). Needs `serde_json` (now a dependency of ssh-core). |
 | `logs.rs` | Logs view. `logs_discover()` lists `/var/log` two levels deep over SFTP (groups, rotated/compressed files) and checks once for `journalctl`. `log_tail()` reads backwards in chunks (≤ 8 MiB, ≤ 5000 lines, lines cut at 64 KiB). `log_follow()` opens the file once and fstat's the **open SFTP handle** every 1.5 s (no process); every 4th poll it also stats the path to detect rotation; truncation is seen on the handle. More than 4 MiB appearing between polls skips to the last 1 MiB. `journal_view()` = one `journalctl -n N` exec; `journal_follow()` = ONE `journalctl -f` while following. `log_download()` copies at most the last 50 MiB (compressed files whole or refused). `friendly_error()` adds the "add the user to adm/systemd-journal" hint. |
-| `cron.rs` | Cron view. Pure parts (unit-tested): schedule parser, `next_runs`, human `describe`, `parse_crontab` (keeps unknown lines verbatim; `# ops-name:` above a job names it, `#ops-paused# ` prefix pauses it, lines ending `# ops-alert` are marked *managed* and never changed), `apply_change` (add/update/delete/duplicate/pause). Remote: `cron_load()` = one exec (`date` + `crontab -l`) plus SFTP reads of `/etc/crontab`, `/etc/cron.d/*`, `/etc/cron.{hourly,daily,weekly,monthly}`. `cron_save(base, change)` (see "Cron editing"). `cron_run()` runs a job's command now (`sh -c` in `$HOME`, crontab env vars, 300 s limit via `timeout` if present, output capped at 1 MiB). `cron_timers()` = `systemctl list-timers --all`. |
-| `alerts.rs` | "On server" alerts. `ALERT_SCRIPT` (POSIX `sh` + `awk`, version `SCRIPT_VERSION`) checks CPU (1 s sample), memory, swap, load per core and `df` usage, keeps per-rule counters/cooldown in `~/.ops/alert-state/`, and posts to Slack / Telegram / a generic webhook with `curl` (URL and body via `-K -` on stdin, so tokens don't show in `ps`) or `wget`. `validate()` + `render_config()` build `alert.conf` (shell-quoted). `alerts_install()` writes the files by SFTP (`put_private`: refuses symlinks, creates with O_EXCL and the final mode) then one exec that replaces the `# ops-alert` crontab line. `alerts_uninstall()`, `alerts_status()` (one exec each) and `alerts_test()` (runs the script from stdin with the config inlined; writes nothing). |
+| `cron.rs` | Cron view. Pure parts (unit-tested): schedule parser, `next_runs`, human `describe`, `parse_crontab` (keeps unknown lines verbatim; `# ops-name:` above a job names it, `#ops-paused# ` prefix pauses it, lines ending `# nanotunnel-alert` or the legacy `# ops-alert` are marked *managed* and never changed), `apply_change` (add/update/delete/duplicate/pause). Remote: `cron_load()` = one exec (`date` + `crontab -l`) plus SFTP reads of `/etc/crontab`, `/etc/cron.d/*`, `/etc/cron.{hourly,daily,weekly,monthly}`. `cron_save(base, change)` (see "Cron editing"). `cron_run()` runs a job's command now (`sh -c` in `$HOME`, crontab env vars, 300 s limit via `timeout` if present, output capped at 1 MiB). `cron_timers()` = `systemctl list-timers --all`. |
+| `alerts.rs` | "On server" alerts. `ALERT_SCRIPT` (POSIX `sh` + `awk`, version `SCRIPT_VERSION`) checks CPU (1 s sample), memory, swap, load per core and `df` usage, keeps per-rule counters/cooldown in `~/.nanotunnel/alerts/alert-state/`, and posts to Slack / Telegram / a generic webhook with `curl` (URL and body via `-K -` on stdin, so tokens don't show in `ps`) or `wget`. `validate()` + `render_config()` build `alert.conf` (shell-quoted). `alerts_install()` writes the files by SFTP (`put_private`: refuses symlinks, creates with O_EXCL and the final mode) then one exec that replaces the alerts crontab line (`cron_line()`, marker `CRON_MARKER` = `# nanotunnel-alert`; `CRON_MARKER_RE` also matches the legacy `# ops-alert`) and migrates a legacy `~/.ops` install (`MIGRATE_LEGACY`). `alerts_uninstall()`, `alerts_status()` (one exec each; both understand the legacy install, which status reports as outdated) and `alerts_test()` (runs the script from stdin with the config inlined; writes nothing). |
+| `nthome.rs` | "nanoTunnel home" (`~/.nanotunnel`). Pinned downloads (`Asset`: URL, SHA-256, size): oh-my-posh `POSH_VERSION` v33.4.1 (`posh-linux-amd64/arm64/arm`, ~14 MB each) and oh-my-zsh `OMZ_COMMIT` (codeload tarball, ~3.5 MB). `fetch()` downloads into the **client's** cache dir with reqwest + rustls (bundled webpki roots, no OpenSSL) and verifies size + hash. Embeds the five themes, the shell files from `assets/nthome/` and the nt-keeper binaries (`include_bytes!` of `build.rs` output). `status()` = one exec (`STATUS_SCRIPT`: `uname -sm`, manifest, which parts exist, `du -sk`, keeper sessions). `install(components ["keeper","shell"], config?)` compares the manifest's component versions and uploads only what changed (oh-my-posh gzipped, ~9 MB total), then one exec unpacks/verifies (`finish_script`) and the manifest is written last. Transport `Remote::Sftp` (temp name `*.nt-part` + rename) or `Remote::Exec` for servers without SFTP (data on stdin into `cat`, small files as one `sh -s` heredoc batch); detecting no-SFTP takes ~10 s (russh-sftp init timeout). `configure()` rewrites `shell/config` only. `remove()` = two execs (`list` keeper sessions; then `remove_script`: kill them, drop the alerts cron line with either marker using the safe crontab read, `rm -rf ~/.nanotunnel`, delete our files from a legacy `~/.ops` and `rmdir` it if empty). `styled_shell_command()` = PTY command for a styled tab without persistence. |
 
 ### src-tauri/src
 
@@ -279,9 +340,11 @@ edit it. Settings worth knowing: `applicationId`/namespace `com.ops.workstation`
 |---|---|
 | `main.rs` | Desktop entry point; hides the console window on Windows release builds. |
 | `lib.rs` | `run()` builds the Tauri app: dialog and notification plugins, `AppState` (a `Registry` behind a mutex: sessions by server id, terminal inputs by id, monitors by server id, tunnels by id), the host-key prompt bridge (`UiHostKeyPrompt`), a window-event hook that emits `window-hidden` on resize/focus changes, and the command list. Also holds the connect, terminal, monitor and tunnel commands. |
-| `servers.rs` | `ServerProfile` (id, name, host, port, user, keyPath, group, useAgent, jumpVia, tunnels) and load/save of `servers.json` (write to temp + rename). |
+| `servers.rs` | `ServerProfile` (id, name, host, port, user, keyPath, group, useAgent, jumpVia, tunnels, styledShell) and load/save of `servers.json` (write to temp + rename). |
 | `secrets.rs` | Keychain access via the `keyring` crate, service name `com.ops.workstation`, account = server id. On Android/iOS the functions are stubs: `available()` is false, `set` errors. Calls run on a blocking thread. |
 | `files.rs` | File-manager commands (thin wrappers over `ssh-core::files`) and `ssh_config_import`. Progress is throttled to about 10 messages/s. |
+| `persist.rs` | `persist_list` / `persist_kill` over `ssh-core::persist`. `terminal_open` (lib.rs) takes an optional `persist` session name and `styled` flag. |
+| `nthome.rs` | `nthome_*` commands over `ssh-core::nthome`. `nthome_install` downloads into `<app data>/cache/nthome` and throttles `InstallProgress` to ~10 messages/s (every step change still goes through). Strips the "io: " prefix from errors. |
 | `procs.rs` | `procs_sample` / `procs_stop` over `ssh-core::procs`. State lives in its own `ProcsState` (not the Registry); a watch unused for 30 s is closed; `ssh_disconnect` drops it; after an error the same error is returned for 15 s without a new exec. |
 | `sysinfo.rs` | `sysinfo_*` commands over `ssh-core::sysinfo`; parses `ip -j addr` JSON with `serde_json`. |
 | `docker.rs` | `docker_*` commands over `ssh-core::docker`. Keeps a map of running `docker logs -f` streams (stream id → stop sender); an empty batch on the channel means the stream ended. |
@@ -300,6 +363,7 @@ edit it. Settings worth knowing: `applicationId`/namespace `com.ops.workstation`
 | | `terminal_write(id, data)` | lib.rs | Keystrokes (string). |
 | | `terminal_resize(id, cols, rows)` | lib.rs | |
 | | `terminal_close(id)` | lib.rs | |
+| | `terminal_open(…, persist?, styled?)` with `styled` | lib.rs | Runs `~/.nanotunnel/shell/start.sh` instead of the plain login shell (falls back to the login shell with a note if it is missing). With `persist`, only a **new** session gets the styled shell. |
 | Monitoring | `monitor_start(serverId, mode, onEvent: Channel)` | lib.rs | Replaces any existing monitor for that server. |
 | | `monitor_mode(serverId, mode)` | lib.rs | `foreground` / `background` / `paused`. |
 | | `monitor_stop(serverId)` | lib.rs | |
@@ -309,6 +373,9 @@ edit it. Settings worth knowing: `applicationId`/namespace `com.ops.workstation`
 | | `files_download(serverId, remote, local, onProgress)`, `files_upload(serverId, local, remoteDir, onProgress)` | files.rs | Progress `{done, total}`. |
 | Import | `ssh_config_import()` | files.rs | Reads `~/.ssh/config` on the user's machine. |
 | Tunnels | `tunnel_start(serverId, spec)`, `tunnel_stop(id)`, `tunnel_list(serverId)` | lib.rs | `tunnel_list` is local bookkeeping only (no server traffic). |
+| Terminal | `terminal_open(serverId, cols, rows, onOutput, persist?, styled?)` with `persist` | lib.rs | Same PTY, but runs the nt-keeper → tmux → screen attach-or-create script: one channel, no extra exec. |
+| | `persist_list(serverId)` | persist.rs | One exec, on demand (menu open, refresh, or once on connect if this server used persistent shells before). `tool` is `nanotunnel` when the keeper is installed. |
+| | `persist_kill(serverId, name)` | persist.rs | **Changes the server**: ends that session and everything in it. UI asks first. |
 | Dashboard | `procs_sample(serverId)` → `ProcUsage` | procs.rs | Starts the server's /proc reader on first use (one persistent bash); then 0 processes per sample. |
 | | `procs_stop(serverId)` | procs.rs | Ends the reader (bash exits). |
 | System | `sysinfo_inventory(serverId)` | sysinfo.rs | SFTP reads only. |
@@ -331,8 +398,13 @@ edit it. Settings worth knowing: `applicationId`/namespace `com.ops.workstation`
 | | `cron_run(serverId, command, env)` | cron.rs | **Runs the job's command now** (300 s limit). UI asks first. |
 | Alerts | `alerts_load()`, `alerts_save(settings)` | alerts.rs | Local `alerts.json` only. |
 | | `alerts_server_status(serverId)` | alerts.rs | One exec. |
-| | `alerts_server_install(serverId, config)`, `alerts_server_uninstall(serverId)` | alerts.rs | **Write to the server**: `~/.ops/alert.sh`, `alert.conf`, `alert-state/` and a crontab line (see "Alerts"). |
+| | `alerts_server_install(serverId, config)`, `alerts_server_uninstall(serverId)` | alerts.rs | **Write to the server**: `~/.nanotunnel/alerts/alert.sh`, `alert.conf`, `alert-state/` and a crontab line (see "Alerts"). |
 | | `alerts_server_test(serverId, config)` | alerts.rs | Runs the script once from stdin with `--test`; **sends a real message** to every configured channel; writes no files. |
+| nanoTunnel home | `nthome_status(serverId)` → `NtHomeStatus` | nthome.rs | One exec. `{installed, version, up_to_date, os, arch, supported, keeper, shell, size_kb, sessions, config}`. |
+| | `nthome_install(serverId, components, config?, onProgress: Channel<InstallProgress>)` → `NtHomeStatus` | nthome.rs | **Writes to the server**. `components` ⊆ `["keeper","shell"]`; progress `{step, done, total}`. Downloads on the client first (nothing touches the server if a download fails), then uploads only changed parts. See "nanoTunnel home". |
+| | `nthome_configure(serverId, config)` | nthome.rs | **Writes to the server**: `~/.nanotunnel/shell/config` only (refused if the styled shell isn't installed). |
+| | `nthome_remove(serverId)` | nthome.rs | **Changes the server**: two execs; ends keeper sessions, removes the alerts cron line (both markers), deletes `~/.nanotunnel` and the legacy `~/.ops` files. UI asks first. |
+| | `nthome_themes()` | nthome.rs | Bundled theme names, default first. No server traffic. |
 
 Events from Rust to the UI: `hostkey-prompt` (payload `{id, info}`) and
 `window-hidden` (bool).
@@ -348,19 +420,22 @@ them (6 `sysinfo_`, 16 `docker_`, 9 `logs_`, 5 `cron_`, 6 `alerts_`).
 | `main.tsx` | Waits up to 1.5 s for the bundled "Ops Mono" font (xterm measures cell size once), then renders `<App/>`. |
 | `App.tsx` | Whole-window layout. Sidebar: server list with live CPU/memory mini-bars, Add button, an icon-only Import button and a bell button that opens the global alert settings. Toolbar: Terminal / Dashboard / System / Docker / Logs / Cron / Files / Tunnels / Alerts view tabs, Edit, Remove, Connect/Disconnect. Below 1500 px window width only the active tab shows its label (the others are icon + tooltip; at ≤ 700 px all labels are hidden). Only the selected view is mounted (except terminals), so leaving a view stops its auto-refresh and follow streams. Starts the in-app alert engine once and renders `AlertToasts`. `startConnect()` holds the connect decision logic (jump server first if needed → agent → saved secret → ask). Keeps every connected server's terminal tabs mounted so switching servers never kills a shell. Narrow screens (≤ 700 px, i.e. phones) show either the list or one server. Listens to `visibilitychange` and `window-hidden` to pause monitoring. |
 | `store.ts` | zustand store: `servers`, `live[serverId]` (connection state, error, tier, latest metrics, disks, 90-point history arrays for charts), `selected`, `view`, `windowHidden`. `desiredMode()` is the **single place** that decides poll mode (it asks `alertsKeepAwake()` from the alert engine while the window is hidden). `connect()` connects, optionally saves the secret, then starts the monitor. `disconnect()` first disconnects every connected server routed through this one (`jumpVia`). `fail()` marks a server as errored. `syncModes()` pushes mode changes to Rust. |
-| `api.ts` | One typed wrapper per Tauri command, plus the TS mirror of the Rust types (`ServerProfile`, `Auth`, `Metrics`, `MonitorEvent`, `TunnelSpec`, ...). `authFor()` picks key-file or password auth from a profile. |
-| `icons.tsx` | Icon glyphs from the Nerd Font (now including `bell` and `cog`); `fileIcon()` picks an icon by file name. |
+| `api.ts` | One typed wrapper per Tauri command, plus the TS mirror of the Rust types (`ServerProfile` incl. `styledShell`, `Auth`, `Metrics`, `MonitorEvent`, `TunnelSpec`, `NtHomeStatus`, `ShellConfig`, `InstallProgress`, ...). `authFor()` picks key-file or password auth from a profile. |
+| `ask.ts` | `ask(message, {title, ok, danger})` → `Promise<boolean>`: a native yes/no dialog via `@tauri-apps/plugin-dialog` `confirm` (capability `dialog:allow-message`). **Rule: never use `window.confirm` / `alert` / `prompt`.** In the Tauri webview they are not real dialogs (WebKitGTK answered "yes" without showing anything, so every "are you sure?" was skipped on Linux; WKWebView answers "no"). All confirmations go through `ask()`. Known gap: `FileManager.tsx` still uses `prompt()` for New folder and Rename, and `App.tsx` uses `alert()` for an import error. |
+| `icons.tsx` | Icon glyphs from the Nerd Font (now including `bell`, `cog`, `brush` and `home`); `fileIcon()` picks an icon by file name. |
 | `styles.css` | Shared CSS, dark theme variables on `:root`, phone layout, the 1500 px tab-label rule. Each feature folder has its own CSS file. |
-| `components/TerminalView.tsx` | Creates an xterm.js terminal, opens a PTY via `terminal_open`, writes incoming bytes, sends keystrokes and resizes. Optional `initialInput` prop is typed into the shell once it opens (the Docker "Shell" tab uses it to run `docker exec -it <id> sh -c '... bash || sh'`). On touch screens shows a key bar (Ctrl, Esc, Tab, arrows, Home/End, PgUp/PgDn, `| ~ / -`). |
+| `components/TerminalView.tsx` | Creates an xterm.js terminal, opens a PTY via `terminal_open`, writes incoming bytes, sends keystrokes and resizes. `styled` prop opens the styled shell (`App.tsx` `TerminalTabs` sets it per tab from the profile's `styledShell` when the tab opens, so open tabs keep their shell). Optional `initialInput` prop is typed into the shell once it opens (the Docker "Shell" tab uses it to run `docker exec -it <id> sh -c '... bash || sh'`). On touch screens shows a key bar (Ctrl, Esc, Tab, arrows, Home/End, PgUp/PgDn, `| ~ / -`). |
 | `components/Dashboard.tsx` | Renders `Live`: CPU/memory gauges, history charts, per-core bars, network rates, filesystems table, tier badge. Network shows the busiest 4 interfaces plus one summed "containers & bridges" row (veth*, br-*, docker0, cni…); "Show all" expands it, "always" remembers that per viewer (localStorage). Its only own polling is the opt-in usage panel below. |
+| `components/PersistentSessions.tsx` | `PersistMenu`: the tab-bar "Sessions" popover (start `nt-N`, attach/show, end; when no keeper/tmux/screen is available, "Set up…" opens `ServerHomeDialog`; on tmux/screen servers a "Use nanoTunnel's own keeper instead" link does the same). `PersistBanner`: on connect, if this viewer used persistent shells on the server before (localStorage `persist.used.<id>`), one `persist_list` and a "still running: … Reattach" banner for detached `nt-*` sessions. Persistent tabs (in `App.tsx` `TerminalTabs`) show a pin and the session name; their ✕ detaches. |
 | `components/UsageBreakdown.tsx` | "Usage by program" panel in the CPU and Memory cards (sorted by that card's metric; group → container/service/program → process, top 8 per level + "N more"). `useProcUsage(serverId, enabled)` calls `procs_sample` every 3 s **only while a panel is open, the Dashboard is shown and the window isn't minimized**, and `procs_stop` as soon as that stops. Both cards share one hook, so one reader per server. Open/closed is remembered per viewer. |
 | `components/FileManager.tsx` | Directory browser (path bar, parent, refresh, hidden-file toggle), upload/download with progress list (uses the Tauri dialog plugin for file pickers), mkdir/rename/delete, built-in text editor. |
 | `components/Tunnels.tsx` | Add/start/stop/forget port forwards. Saved specs live in the server profile. Refreshes the running list every 2 s from `tunnel_list` (local only). "LAN" checkbox binds to `0.0.0.0`. |
-| `components/Dialogs.tsx` | `ServerForm` (add/edit; login method Password / Private key file / SSH agent; "Connect through" jump-server picker that hides choices which would create a loop), `ConnectDialog` (password or passphrase; "Remember in the system keychain" checkbox shown only if the keychain works), `ImportDialog` (pick hosts from `~/.ssh/config`), `HostKeyDialog` (TOFU prompt with fingerprint). |
+| `components/ServerHome.tsx` | `ServerHomeDialog`, titled "nanoTunnel on <server>", opened from the terminal tab bar's **Look** button (focus "look") or Sessions → Set up… (focus "sessions"). Sections: Persistent sessions (install the keeper), Shell look (Default / Styled, theme, zsh/bash, "load my rc"; Apply installs the shell if needed, else `nthome_configure`, and saves `styledShell` in the profile), On the server (size, version, Update when not up to date, **Remove nanoTunnel from this server** after `ask()`). Shows install progress. Nothing is written without a click here. |
+| `components/Dialogs.tsx` | `Modal` (exported, reused by `ServerHome.tsx`), `ServerForm` (add/edit; login method Password / Private key file / SSH agent; "Connect through" jump-server picker that hides choices which would create a loop), `ConnectDialog` (password or passphrase; "Remember in the system keychain" checkbox shown only if the keychain works), `ImportDialog` (pick hosts from `~/.ssh/config`), `HostKeyDialog` (TOFU prompt with fingerprint). |
 | `features/sysinfo/SystemView.tsx` | Overview cards (OS, kernel, CPU, memory, virtualisation, listening ports), interfaces, process table (sort/filter, SIGTERM/SIGKILL with confirmation, opt-in "auto 5s"), services table (click a unit for `systemctl status`). |
 | `features/docker/*` | `DockerView` detects docker, then loads containers (the "disk used" chip and the Images tab run `docker system df` only when clicked, since it can be slow on big hosts) and has tabs Containers / Stats / Images / Compose / Volumes & networks. `ContainerDetail`: Logs (tail, follow, download), Inspect, Shell (a new PTY with `initialInput`). `Stats` = `docker stats --no-stream`, opt-in "auto 5s". `util.tsx` `useAutoRefresh()` never runs unless enabled, is ≥ 5 s and pauses while the window is hidden. Destructive actions ask first. |
 | `features/logs/*` | `LogsView`: grouped `/var/log` sources, extra paths you add (kept in the webview's `localStorage` per server), journal units. `LogViewer`: tail N lines (≤ 5000 kept), text search/highlight (journal: also unit and priority filters), follow, download. |
-| `features/cron/*` | `CronView`: your crontab (add/edit/duplicate/pause/delete/run now), read-only system jobs and run-parts folders, systemd timers; "next run" labels re-render every 30 s from the local clock (no server traffic). `JobForm`: schedule presets/custom expression with live `cron_preview`. Managed `# ops-alert` lines are shown read-only. |
+| `features/cron/*` | `CronView`: your crontab (add/edit/duplicate/pause/delete/run now), read-only system jobs and run-parts folders, systemd timers; "next run" labels re-render every 30 s from the local clock (no server traffic). `JobForm`: schedule presets/custom expression with live `cron_preview`. Managed `# nanotunnel-alert` (and legacy `# ops-alert`) lines are shown read-only. |
 | `features/alerts/*` | `engine.ts`: in-app rule evaluation on the existing metrics stream, OS notification via `@tauri-apps/plugin-notification`, `alertsKeepAwake()`. `alertsStore.ts`: settings, history, toasts, debounced save to `alerts.json`. `AlertsView`: per-server mode, rules, on-server install/update/test/uninstall, history. `AlertsSettings`: global default mode, channels (Slack, Telegram, webhook), default rules, cooldown, test notification. |
 
 ## Data flows
@@ -418,7 +493,8 @@ uses a key file. Removing a server deletes its keychain entry.
 TerminalView mounts
  → new xterm Terminal + Channel<OutMsg>
  → terminal_open(serverId, cols, rows, channel)
-    → SshSession.open_terminal: new session channel, PTY "xterm-256color", shell
+    → SshSession.open_terminal_cmd: new session channel, PTY "xterm-256color", then
+      the login shell, or (styled) start.sh, or (persist) the attach script
     → terminal.rs task: channel data → mpsc(256) → lib.rs task → Channel.send(Raw bytes)
  → JS onmessage: term.write(Uint8Array)          (exit → "[session ended, exit N]")
 
@@ -572,19 +648,25 @@ In app (no extra server load)
 On server (opt-in; WRITES TO THE SERVER)
  AlertsView "Install" / "Update"  (only on click)
   → alerts_server_install → ssh-core alerts_install
-     SFTP: mkdir ~/.ops (700), ~/.ops/alert-state (700)
-           write ~/.ops/alert.conf (600: thresholds, webhook URLs, bot tokens)
-           write ~/.ops/alert.sh   (700: the script)
+     SFTP: mkdir ~/.nanotunnel (700), ~/.nanotunnel/alerts (700), alerts/alert-state (700)
+           write ~/.nanotunnel/alerts/alert.conf (600: thresholds, webhook URLs, bot tokens)
+           write ~/.nanotunnel/alerts/alert.sh   (700: the script)
      exec: cur=$(crontab -l) — any failure other than "no crontab for <user>" aborts
-           with the crontab untouched; back up cur to ~/.ops/crontab.bak.<ts> (600, newest 10);
-           then (cur without '# ops-alert' lines; echo LINE) | crontab -
-           LINE = */N * * * * $HOME/.ops/alert.sh >/dev/null 2>&1 # ops-alert   (N = 1, 5 or 15)
+           with the crontab untouched; back up cur to
+           ~/.nanotunnel/cron-backups/crontab.bak.<unix-time> (600, newest 10);
+           then (cur without lines matching '# (nanotunnel|ops)-alert$'; echo LINE) | crontab -
+           LINE = */N * * * * $HOME/.nanotunnel/alerts/alert.sh >/dev/null 2>&1 # nanotunnel-alert
+                  (N = 1, 5 or 15)
+           migrate a legacy install: rm ~/.ops/alert.sh, alert.conf, alert-state/;
+           move ~/.ops/crontab.bak.* to ~/.nanotunnel/cron-backups/; rmdir ~/.ops if empty
  cron on the server, every N minutes:
-  alert.sh → /proc + df checks (1 s CPU sample) → state in ~/.ops/alert-state/
+  alert.sh → /proc + df checks (1 s CPU sample) → state in ~/.nanotunnel/alerts/alert-state/
            → POST to Slack / Telegram / webhook with curl (or wget)
  AlertsView open → alerts_server_status (one exec): crontab line, script version,
            last run, last 50 events → merged into the local history
- "Uninstall" → removes the crontab line, alert.sh, alert.conf, alert-state/
+           (a legacy ~/.ops / '# ops-alert' install is reported as outdated → "Update")
+ "Uninstall" → removes the crontab line (either marker), alert.sh, alert.conf,
+           alert-state/ (current and legacy), backing up the crontab first
 ```
 
 * Nothing is installed unless you press Install. Switching a server's mode
@@ -596,7 +678,10 @@ On server (opt-in; WRITES TO THE SERVER)
 * Needs `crontab` on the server (install refuses and removes its files
   otherwise) and `curl` or `wget` to deliver messages. Works with `sh`, `dash`
   or busybox; Linux only (`/proc`).
-* The Cron view shows the `# ops-alert` line as managed and never changes it.
+* The Cron view shows the `# nanotunnel-alert` (or legacy `# ops-alert`) line
+  as managed and never changes it.
+* "Remove nanoTunnel from this server" also removes the cron line and the files
+  (see "nanoTunnel home").
 
 ### Cron editing
 
@@ -606,9 +691,9 @@ CronView change (add / edit / duplicate / pause / delete)
     1. re-read `crontab -l`; if it differs from base → "Crontab changed on the
        server — reload" (optimistic concurrency: nothing is written)
     2. apply_change on the text: only the touched job's lines change; unknown
-       lines and `# ops-alert` lines are kept byte for byte
-    3. back up the old crontab to ~/.ops/crontab.bak.<unix-time> (0600, never
-       through a symlink); keep the newest 10
+       lines and `# nanotunnel-alert` / `# ops-alert` lines are kept byte for byte
+    3. back up the old crontab to ~/.nanotunnel/cron-backups/crontab.bak.<unix-time>
+       (0600, never through a symlink; the folders are created 0700); keep the newest 10
     4. install with `crontab -` (stdin; cron validates and may refuse)
     5. re-read and return the new crontab
 ```
@@ -617,6 +702,80 @@ Ops keeps its metadata in the crontab itself: `# ops-name: <name>` above a job
 names it; a paused job is commented out as `#ops-paused# <job line>`. The check
 in step 1 and the write in step 4 are separate commands, so an edit made on the
 server in between (seconds) would still be overwritten; the backup covers that.
+
+### nanoTunnel home (~/.nanotunnel): install / styled shell / persistent sessions / remove
+
+Everything nanoTunnel ever places on a server lives in one owner-only folder,
+so one click removes it all. Nothing is installed system-wide, nothing needs
+root or a package manager, and the user's dotfiles are never modified.
+
+```
+~/.nanotunnel/                (0700; every sub-folder 0700, never a symlink)
+  manifest.json               {"version", "components": {keeper, oh-my-posh, oh-my-zsh, shell}, "installed"}
+  bin/nt-keeper bin/oh-my-posh                          (0755)
+  shell/start.sh shell/config shell/zsh/.z* shell/bash/bashrc  [shell/zsh_history, shell/bash_history]
+  themes/*.omp.json           night-owl (default), atomic, jandedobbeleer, paradox, powerlevel10k_rainbow
+  oh-my-zsh/                  pinned commit, unpacked on the server
+  cache/                      oh-my-posh/, oh-my-zsh/, zcompdump-*
+  run/ log/                   nt-keeper sockets (0600) and keeper.log
+  alerts/                     alert.sh (700), alert.conf (600), alert-state/
+  cron-backups/               crontab.bak.<unix-time> (600, newest 10)
+  licenses/                   oh-my-posh and oh-my-zsh licences
+```
+
+```
+Install (ServerHomeDialog: "Set up persistent sessions" / Shell look "Apply" / "Update")
+ → nthome_install(serverId, components ["keeper"|"shell"], config?, Channel<InstallProgress>)
+    1. exec STATUS_SCRIPT: uname -sm (x86_64 / aarch64 / armv7 Linux only), manifest,
+       which parts exist → compare component versions → only changed parts are sent
+    2. CLIENT side (nothing touches the server yet; the server needs no internet):
+       oh-my-posh v33.4.1 posh-linux-<arch> (~14 MB) and the oh-my-zsh codeload tarball
+       (~3.5 MB) → <app data>/cache/nthome via reqwest + rustls, size + SHA-256 pinned
+       in nthome.rs; oh-my-posh gzipped for upload (~9 MB uploaded in total)
+    3. prepare ~/.nanotunnel layout; upload nt-keeper (embedded in the app),
+       oh-my-posh.gz, oh-my-zsh.tar.gz and the small shell files:
+         SFTP: temp name *.nt-part (O_EXCL, final mode, size check) + rename
+         no SFTP subsystem: exec with the data on stdin into `cat` (noclobber),
+           small files as one `sh -s` here-document batch. Finding out that SFTP
+           is missing takes ~10 s (russh-sftp init timeout).
+    4. one exec (finish_script): gunzip + size/sha256sum check of oh-my-posh, untar
+       oh-my-zsh, then status
+    5. manifest.json written last (never claims something that isn't in place)
+ → ~27 MB on the server with the styled shell
+ nthome_configure(config): rewrites shell/config only (STYLE, PREFER, THEME, INCLUDE_USER_RC)
+
+Styled shell (opt-in per server profile: styledShell in servers.json)
+ new tab → terminal_open(…, styled=true) → PTY runs sh ~/.nanotunnel/shell/start.sh
+   start.sh reads shell/config (never sourced) → STYLE=styled:
+     export NANOTUNNEL_SHELL=styled, OMP_CACHE_DIR=~/.nanotunnel/cache/oh-my-posh
+     zsh present and PREFER=zsh → ZDOTDIR=~/.nanotunnel/shell/zsh, exec zsh -l
+        .zshenv/.zprofile/.zshrc/.zlogin: with INCLUDE_USER_RC=1 (default) the user's own
+        ~/.zshenv, .zprofile, .zshrc, .zlogin are sourced first; our oh-my-zsh loads only
+        if theirs didn't; powerlevel10k / starship prompts are neutralised; then
+        oh-my-posh init with the chosen theme
+     else bash → bash --rcfile ~/.nanotunnel/shell/bash/bashrc -i
+        (/etc/profile, first of ~/.bash_profile|.bash_login|.profile, ~/.bashrc, then oh-my-posh)
+     neither, or STYLE=default → the normal login shell
+   history: the user's ~/.zsh_history / ~/.bash_history if present, else inside shell/
+   start.sh missing → the login shell, with a one-line note
+ Open tabs keep the shell they started with; the setting applies to new tabs.
+
+Persistent sessions (Sessions menu)
+ terminal_open(…, persist=NAME, styled) → ONE sh -c attach script (persist.rs):
+   ~/.nanotunnel/bin/nt-keeper exists → exec nt-keeper attach NAME --cols C --rows R
+                                         [-- sh start.sh   for a new styled session]
+   else tmux → else screen → else "needs tmux or screen" (exit 127)
+ closing the tab / disconnecting only detaches; reattach redraws scrollback + screen
+ persist_list / persist_kill prefer the keeper (tool "nanotunnel")
+
+Remove ("Remove nanoTunnel from this server", after ask())
+ → nthome_remove: exec 1: nt-keeper list
+                  exec 2: kill those sessions; if the crontab has a '# nanotunnel-alert'
+                          or '# ops-alert' line, rewrite it without them (same safe read
+                          as Alerts); rm -rf ~/.nanotunnel; delete alert.sh, alert.conf,
+                          alert-state/, crontab.bak.* from a legacy ~/.ops and rmdir it
+                          if empty
+```
 
 ## Where user data is stored
 
@@ -634,23 +793,28 @@ The app data directory is Tauri's `app_data_dir()` for identifier
 
 | What | Where | Contents |
 |---|---|---|
-| `servers.json` | app data dir | Profiles: id, name, host, port, user, key file **path**, group, useAgent, jumpVia (id of another profile), saved tunnel specs. No secrets. |
+| `servers.json` | app data dir | Profiles: id, name, host, port, user, key file **path**, group, useAgent, jumpVia (id of another profile), saved tunnel specs, styledShell (new tabs use the styled shell). No secrets. |
+| `cache/nthome/` | app data dir | Verified downloads of oh-my-posh (per architecture, ~14 MB each) and the oh-my-zsh tarball, reused for every server. Safe to delete (downloaded again when needed). |
 | `known_hosts` | app data dir | Trusted host keys, OpenSSH format. Separate from `~/.ssh/known_hosts`, which is never modified. |
 | Passwords / key passphrases | OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service) | Only if "Remember" was ticked. Service `com.ops.workstation`, account = server id. Desktop only. |
 | `alerts.json` | app data dir, mode 0600 on Unix | Alert settings: global default mode, **channel secrets (Slack webhook URL, Telegram bot token/chat id, webhook URL) in plain text**, default rules, cooldown; per-server mode/rules/interval and the hash of the last installed config; the newest 300 history events. Written to temp + rename. |
 | Extra log paths | webview `localStorage` | Paths you added in the Logs view, per server. |
 
-Files Ops creates **on a server** (only when you use the feature, in the SSH
-login user's home):
+Files nanoTunnel creates **on a server** (only when you use the feature, in the
+SSH login user's home). Everything is inside `~/.nanotunnel`, and "Remove
+nanoTunnel from this server" (terminal tab bar → Look) deletes all of it:
 
 | What | Created by | Contents / removal |
 |---|---|---|
-| `~/.ops/` (0700) | Cron save or alert install | Directory for the files below. |
-| `~/.ops/crontab.bak.<unix-time>` (0600) | Every Cron view save (if a crontab existed) | The crontab before the change. Newest 10 kept; never removed otherwise. |
-| `~/.ops/alert.sh` (0700) | Alerts "Install"/"Update" | The alert script. Removed by Uninstall. |
-| `~/.ops/alert.conf` (0600) | Alerts "Install"/"Update" | Thresholds, server name, cooldown **and the channel URLs/tokens**. Removed by Uninstall. |
-| `~/.ops/alert-state/` (0700) | Alerts install / each cron run | Per-rule counters, `last-run`, `events.log` (trimmed to 200 lines when it passes 300). Removed by Uninstall. |
-| User crontab | Cron view saves; alert install/uninstall | Your jobs (plus `# ops-name:` / `#ops-paused#` markers) and one `# ops-alert` line while alerts are installed. |
+| `~/.nanotunnel/` (0700) | Any feature below | Directory for everything else; sub-folders 0700. |
+| `manifest.json`, `bin/nt-keeper`, `run/`, `log/` | "Set up persistent sessions" | Installed component versions; the keeper binary; its sockets and log. |
+| `bin/oh-my-posh`, `oh-my-zsh/`, `shell/`, `themes/`, `cache/`, `licenses/` | Shell look → Styled → Apply | The styled shell (~27 MB in total). `shell/config` holds your choices; `shell/zsh_history` / `bash_history` only if you had no history file of your own. |
+| `cron-backups/crontab.bak.<unix-time>` (0600) | Every Cron view save (if a crontab existed), alert install/uninstall | The crontab before the change. Newest 10 kept. |
+| `alerts/alert.sh` (0700) | Alerts "Install"/"Update" | The alert script. Removed by Uninstall. |
+| `alerts/alert.conf` (0600) | Alerts "Install"/"Update" | Thresholds, server name, cooldown **and the channel URLs/tokens**. Removed by Uninstall. |
+| `alerts/alert-state/` (0700) | Alerts install / each cron run | Per-rule counters, `last-run`, `events.log` (trimmed to 200 lines when it passes 300). Removed by Uninstall. |
+| User crontab | Cron view saves; alert install/uninstall; removal | Your jobs (plus `# ops-name:` / `#ops-paused#` markers) and one `# nanotunnel-alert` line while alerts are installed. |
+| Legacy `~/.ops/` | Older versions (`alert.sh`, `alert.conf`, `alert-state/`, `crontab.bak.*`, cron marker `# ops-alert`) | Still recognised. An alert reinstall/uninstall migrates it (backups moved to `cron-backups/`, the rest deleted, folder removed if empty); "Remove nanoTunnel" deletes it too. |
 
 Never stored by the app:
 
@@ -659,6 +823,7 @@ Never stored by the app:
 * Keys from the SSH agent (they never leave the agent).
 * Terminal output/scrollback, metrics history (memory only, 90 points), file contents, log lines.
 * Changes to `~/.ssh/config` or `~/.ssh/known_hosts` (config is only read, on Import).
+* Changes to the server user's dotfiles (`~/.zshrc`, `~/.bashrc`, `~/.profile`, ...); the styled shell only reads them.
 
 ## Where to change X
 
@@ -672,9 +837,14 @@ Never stored by the app:
 | Change the System view (inventory, processes, services) | `crates/ssh-core/src/sysinfo.rs` (what is read/run, parsers) → `src-tauri/src/sysinfo.rs` → `src/features/sysinfo/`. Keep the inventory SFTP-only. |
 | Change Docker features | `crates/ssh-core/src/docker.rs` (CLI command, parser, id validation, `ContainerAction`/`ComposeAction`) → `src-tauri/src/docker.rs` → `src/features/docker/`. Docker shell command: `ShellPanel` in `ContainerDetail.tsx`. |
 | Change the log viewer | `crates/ssh-core/src/logs.rs` (`FOLLOW_INTERVAL`, `TAIL_CAP`, `MAX_LINES`, `DOWNLOAD_CAP`, `/var/log` grouping in `classify()`, `journal_command()`) → `src-tauri/src/logs.rs` → `src/features/logs/`. |
-| Change cron parsing/editing | `crates/ssh-core/src/cron.rs` (`parse_schedule`, `describe`, `apply_change`, `KEEP_BACKUPS`, `RUN_TIMEOUT_SECS`, markers) → `src-tauri/src/cron.rs` → `src/features/cron/`. Keep the `# ops-alert` preservation (unit tests cover it). |
+| Change cron parsing/editing | `crates/ssh-core/src/cron.rs` (`parse_schedule`, `describe`, `apply_change`, `KEEP_BACKUPS`, `RUN_TIMEOUT_SECS`, markers) → `src-tauri/src/cron.rs` → `src/features/cron/`. Keep the `# nanotunnel-alert` / legacy `# ops-alert` preservation (unit tests cover it). |
 | Change in-app alert rules / defaults | Evaluation: `src/features/alerts/engine.ts`; rule list, labels and default thresholds: `RULE_META` and defaults in `src/features/alerts/api.ts`; what keeps polling while minimized: `alertsKeepAwake()` (engine.ts) + `desiredMode()` (store.ts). Settings file: `src-tauri/src/alerts.rs` (`Global::default()`, `HISTORY_MAX`). |
-| Change the on-server alert script | `ALERT_SCRIPT` in `crates/ssh-core/src/alerts.rs`; **bump `SCRIPT_VERSION` and `OPS_ALERT_VERSION`** so the UI offers "Update". Config keys: `render_config()`; crontab line: `cron_line()`; allowed intervals: `validate()`. |
+| Change the on-server alert script | `ALERT_SCRIPT` in `crates/ssh-core/src/alerts.rs`; **bump `SCRIPT_VERSION` and `OPS_ALERT_VERSION`** so the UI offers "Update". Config keys: `render_config()`; crontab line: `cron_line()` (markers `CRON_MARKER`, `LEGACY_CRON_MARKER`, `CRON_MARKER_RE`); legacy migration: `MIGRATE_LEGACY`; allowed intervals: `validate()`. |
+| Change what goes into ~/.nanotunnel | `crates/ssh-core/src/nthome.rs` (layout `SUBDIRS`, `shell_files()`, `STATUS_SCRIPT`, `finish_script`, `remove_script`; bump `HOME_VERSION` for a layout change) → `src-tauri/src/nthome.rs` → `src/components/ServerHome.tsx`. Anything new on a server must live under `~/.nanotunnel` so removal takes it. |
+| Update oh-my-posh / oh-my-zsh / themes | `POSH_VERSION`, `POSH_*` and `OMZ_COMMIT`, `OMZ` in `nthome.rs` (URL, SHA-256 from the release's `checksums.txt` or of the codeload tarball, exact size); themes in `crates/ssh-core/assets/nthome/themes/` + `THEMES`. The manifest version change makes the UI offer "Update". |
+| Change the styled shell startup | `crates/ssh-core/assets/nthome/shell/` (`start.sh`, `zsh/*`, `bash/bashrc`); their hash is the `shell` component version, so servers get "Update". Test with `nthome_probe`. |
+| Change nt-keeper | `crates/nt-keeper/src/` (protocol in the `main.rs` header), then `dev/build-keeper.sh` and rebuild the app (the binaries are embedded via `crates/ssh-core/build.rs`); its version is the binary's hash, so servers get "Update". Test: `cargo test -p nt-keeper` + `keeper_probe`. The attach script is in `crates/ssh-core/src/persist.rs`. |
+| Ask the user "are you sure?" | `await ask(message, {ok, danger})` from `src/ask.ts`. Never `window.confirm`/`alert`/`prompt`: they don't work in the Tauri webview. |
 | Change notification behaviour / permissions | `notifyOs()` in `src/features/alerts/engine.ts`; plugin in `src-tauri/src/lib.rs` and `src-tauri/Cargo.toml` + `package.json` (keep both at the same version); permission `notification:default` in `src-tauri/capabilities/default.json`. |
 | Add a field to server profiles | `ServerProfile` in `src-tauri/src/servers.rs` (use `#[serde(default)]` so old files still load) and in `src/api.ts`; edit form in `ServerForm` (`components/Dialogs.tsx`). |
 | Change jump-host behaviour | Transport: `connect_via()` in `crates/ssh-core/src/session.rs`; command: `ssh_connect` in `src-tauri/src/lib.rs`; ordering: `startConnect()` + the `afterJump` effect in `src/App.tsx`; cascade on disconnect: `disconnect()` in `src/store.ts`; picker: `ServerForm`. |

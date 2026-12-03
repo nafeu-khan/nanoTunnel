@@ -26,6 +26,9 @@ pub struct ServerProfile {
     /// Saved port forwards, started from the Tunnels tab.
     #[serde(default)]
     pub tunnels: Vec<ssh_core::tunnel::TunnelSpec>,
+    /// New shells start ~/.nanotunnel/shell/start.sh (the opt-in styled shell).
+    #[serde(default)]
+    pub styled_shell: bool,
 }
 
 fn path(app: &AppHandle) -> Result<std::path::PathBuf, String> {

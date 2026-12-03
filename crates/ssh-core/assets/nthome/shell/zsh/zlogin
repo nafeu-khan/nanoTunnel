@@ -1,0 +1,3 @@
+# nanoTunnel styled zsh (~/.nanotunnel/shell/zsh/.zlogin). Managed file.
+[[ ${NT_INCLUDE_USER_RC:-1} == 1 ]] && _nt_source $NT_USER_ZDOTDIR/.zlogin
+true
