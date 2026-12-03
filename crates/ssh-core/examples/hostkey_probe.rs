@@ -42,7 +42,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         connect_timeout_secs: 10,
         keepalive_secs: 45,
     };
-    let dir = std::env::temp_dir().join(format!("ops-hostkey-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("nanotunnel-hostkey-{}", std::process::id()));
     std::fs::create_dir_all(&dir)?;
 
     // 1. learn, then reconnect silently

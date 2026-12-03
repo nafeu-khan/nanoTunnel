@@ -62,7 +62,7 @@ export function TerminalView({ serverId, visible, initialInput, persist, styled 
 
   useEffect(() => {
     const term = new Terminal({
-      fontFamily: '"Ops Mono", "JetBrainsMono Nerd Font", "JetBrains Mono", Menlo, Consolas, monospace',
+      fontFamily: '"nanoTunnel Mono", "JetBrainsMono Nerd Font", "JetBrains Mono", Menlo, Consolas, monospace',
       fontSize: usePrefs.getState().termFontSize,
       cursorBlink: true,
       scrollback: 10000,

@@ -42,13 +42,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         connect_timeout_secs: 10,
         keepalive_secs: 45,
     };
-    let kh = std::env::temp_dir().join("ops-probe-known_hosts");
+    let kh = std::env::temp_dir().join("nanotunnel-probe-known_hosts");
     let session = SshSession::connect(&opts, kh, Arc::new(AcceptNew)).await?;
     println!("connected: {}", session.label());
 
     // A second, independent connection measures PIDs so the measurement does
     // not depend on which tier the monitor picked.
-    let meter = SshSession::connect(&opts, std::env::temp_dir().join("ops-probe-known_hosts"), Arc::new(AcceptNew)).await?;
+    let meter = SshSession::connect(&opts, std::env::temp_dir().join("nanotunnel-probe-known_hosts"), Arc::new(AcceptNew)).await?;
     let before = last_pid(&meter).await;
 
     let cfg = MonitorConfig {

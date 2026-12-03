@@ -18,7 +18,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         connect_timeout_secs: 10,
         keepalive_secs: 45,
     };
-    let s = SshSession::connect(&opts, std::env::temp_dir().join("ops-sysinfo-kh"), Arc::new(AcceptNew)).await?;
+    let s = SshSession::connect(&opts, std::env::temp_dir().join("nanotunnel-sysinfo-kh"), Arc::new(AcceptNew)).await?;
 
     let t = std::time::Instant::now();
     let inv = s.sysinfo_inventory().await?;

@@ -15,9 +15,9 @@ macro_rules! check {
     };
 }
 
-const FAKE: &str = r#"mkdir -p ~/.ops-fakebin && cat > ~/.ops-fakebin/crontab <<'EOF'
+const FAKE: &str = r#"mkdir -p ~/.nanotunnel-fakebin && cat > ~/.nanotunnel-fakebin/crontab <<'EOF'
 #!/bin/sh
-f="$HOME/.ops-fakecrontab"
+f="$HOME/.nanotunnel-fakecrontab"
 case "$1" in
   -l) if [ -f "$f" ]; then cat "$f"; else echo "no crontab for $(id -un)" >&2; exit 1; fi ;;
   -) t=$(mktemp); cat > "$t"
@@ -25,8 +25,8 @@ case "$1" in
      mv "$t" "$f" ;;
 esac
 EOF
-chmod +x ~/.ops-fakebin/crontab; rm -f ~/.ops-fakecrontab; sed -i '/ops-cron-probe/d' ~/.bashrc; sed -i '1i export PATH=$HOME/.ops-fakebin:$PATH # ops-cron-probe' ~/.bashrc"#;
-const UNFAKE: &str = "sed -i '/ops-cron-probe/d' ~/.bashrc; rm -rf ~/.ops-fakebin ~/.ops-fakecrontab ~/.nanotunnel/cron-backups/crontab.bak.*; rmdir ~/.nanotunnel/cron-backups ~/.nanotunnel 2>/dev/null; true";
+chmod +x ~/.nanotunnel-fakebin/crontab; rm -f ~/.nanotunnel-fakecrontab; sed -i '/nanotunnel-cron-probe/d' ~/.bashrc; sed -i '1i export PATH=$HOME/.nanotunnel-fakebin:$PATH # nanotunnel-cron-probe' ~/.bashrc"#;
+const UNFAKE: &str = "sed -i '/nanotunnel-cron-probe/d' ~/.bashrc; rm -rf ~/.nanotunnel-fakebin ~/.nanotunnel-fakecrontab ~/.nanotunnel/cron-backups/crontab.bak.*; rmdir ~/.nanotunnel/cron-backups ~/.nanotunnel 2>/dev/null; true";
 
 fn spec(name: Option<&str>, s: &str, c: &str) -> JobSpec {
     JobSpec { name: name.map(String::from), schedule: s.into(), command: c.into(), paused: false }
@@ -44,7 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         connect_timeout_secs: 10,
         keepalive_secs: 45,
     };
-    let s = SshSession::connect(&opts, std::env::temp_dir().join("ops-cron-kh"), Arc::new(AcceptNew)).await?;
+    let s = SshSession::connect(&opts, std::env::temp_dir().join("nanotunnel-cron-kh"), Arc::new(AcceptNew)).await?;
     if fake {
         s.exec_capture(&format!("sh -c {}", ssh_core::cron::sh_quote(FAKE))).await?;
     }
@@ -81,13 +81,24 @@ async fn run(s: &SshSession) -> Result<(), Box<dyn std::error::Error>> {
     let probe = u.parsed.jobs.iter().find(|j| j.name.as_deref() == Some("Probe job")).unwrap().clone();
     let u = s.cron_save(&u.text, &CronChange::SetPaused { lines: vec![probe.line], paused: true }).await?;
     check!(u.parsed.jobs.iter().any(|j| j.paused && j.command == "echo hello"), "pause");
-    check!(u.text.contains("#ops-paused# */5 * * * * echo hello"), "paused marker in crontab");
+    check!(u.text.contains("#nanotunnel-paused# */5 * * * * echo hello"), "paused marker in crontab");
     let probe = u.parsed.jobs.iter().find(|j| j.command == "echo hello").unwrap().clone();
     let u = s.cron_save(&u.text, &CronChange::Duplicate { line: probe.line }).await?;
     check!(u.parsed.jobs.iter().filter(|j| j.command == "echo hello").count() == 2, "duplicate");
     let dup = u.parsed.jobs.iter().find(|j| j.name.as_deref() == Some("Probe job (copy)")).unwrap().clone();
     let u = s.cron_save(&u.text, &CronChange::Delete { line: dup.line }).await?;
     check!(u.parsed.jobs.iter().filter(|j| j.command == "echo hello").count() == 1, "delete");
+
+    // Lines written by older versions (legacy `# ops-name:` / `#ops-paused# `) are still understood.
+    s.exec_capture("sh -c '(crontab -l; printf \"# ops-name: Legacy job\\n#ops-paused# 0 4 * * * echo legacy\\n\") | crontab -'").await?;
+    let u = s.cron_user().await?;
+    let legacy = u.parsed.jobs.iter().find(|j| j.command == "echo legacy").cloned();
+    check!(legacy.as_ref().is_some_and(|j| j.paused && j.name.as_deref() == Some("Legacy job")), "legacy name + paused markers parsed: {legacy:?}");
+    let u = s.cron_save(&u.text, &CronChange::SetPaused { lines: vec![legacy.unwrap().line], paused: false }).await?;
+    check!(u.text.contains("# ops-name: Legacy job\n0 4 * * * echo legacy\n"), "legacy job resumed, untouched name line kept byte for byte");
+    let j = u.parsed.jobs.iter().find(|j| j.command == "echo legacy").unwrap().clone();
+    let u = s.cron_save(&u.text, &CronChange::Update { line: j.line, job: spec(Some("Legacy job"), "0 4 * * *", "echo legacy") }).await?;
+    check!(u.text.contains("# nanotunnel-name: Legacy job\n0 4 * * * echo legacy\n") && !u.text.contains("ops-name"), "edited legacy job converted to the new marker");
 
     // Backups
     let (_, ls) = s.exec_capture("sh -c 'stat -c %a ~/.nanotunnel/cron-backups; ls ~/.nanotunnel/cron-backups | grep -c crontab.bak'").await?;
@@ -108,7 +119,7 @@ async fn run(s: &SshSession) -> Result<(), Box<dyn std::error::Error>> {
 
     // Clean up our jobs.
     let mut u = s.cron_user().await?;
-    while let Some(j) = u.parsed.jobs.iter().find(|j| j.command == "echo hello" || j.command == "echo two").cloned() {
+    while let Some(j) = u.parsed.jobs.iter().find(|j| j.command == "echo hello" || j.command == "echo two" || j.command == "echo legacy").cloned() {
         u = s.cron_save(&u.text, &CronChange::Delete { line: j.line }).await?;
     }
     check!(!u.parsed.jobs.iter().any(|j| j.command.starts_with("echo ")), "cleanup");

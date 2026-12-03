@@ -1,19 +1,19 @@
-# Run Ops in Docker and use it from your browser.
+# Run nanoTunnel in Docker and use it from your browser.
 #   docker compose up -d --build
 #   ssh -L 6080:localhost:6080 <this-server>     (from your laptop)
 #   open http://localhost:6080
 services:
-  ops:
+  nanotunnel:
     build: { context: ., dockerfile: docker/Dockerfile }
-    image: ops:latest
-    container_name: ops
+    image: nanotunnel:latest
+    container_name: nanotunnel
     restart: unless-stopped
     ports:
       - "127.0.0.1:6080:6080"   # localhost only: reach it through an SSH tunnel
     environment:
       VNC_PASSWORD: ${VNC_PASSWORD:-}
     volumes:
-      - ops-data:/home/app/.local/share
+      - nanotunnel-data:/home/app/.local/share
     shm_size: 512m
     mem_limit: 1g
     cpus: 1.0
@@ -25,4 +25,4 @@ services:
     build: dev/sshd
 
 volumes:
-  ops-data:
+  nanotunnel-data:

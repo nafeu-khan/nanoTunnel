@@ -19,7 +19,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         connect_timeout_secs: 10,
         keepalive_secs: 45,
     };
-    let s = SshSession::connect(&opts, std::env::temp_dir().join("ops-docker-kh"), Arc::new(AcceptNew)).await?;
+    let s = SshSession::connect(&opts, std::env::temp_dir().join("nanotunnel-docker-kh"), Arc::new(AcceptNew)).await?;
 
     let st = s.docker_status().await?;
     println!("status: {st:?}");

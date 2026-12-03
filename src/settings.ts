@@ -2,6 +2,7 @@
 // app data folder; every access is guarded so a blocked/empty storage just means defaults.
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { create } from "zustand";
+import { getItemMigrated } from "./storage";
 
 export type ThemePref = "dark" | "light" | "system";
 
@@ -13,7 +14,8 @@ export interface Prefs {
   termFontSize: number;
 }
 
-const KEY = "ops.prefs";
+const KEY = "nanotunnel.prefs";
+const LEGACY_KEY = "ops.prefs"; // written by older versions; migrated on first read
 export const DEFAULT_PREFS: Prefs = { theme: "dark", uiScale: 0.9, termFontSize: 13 };
 export const UI_SCALES = [0.8, 0.85, 0.9, 1, 1.1, 1.2, 1.3];
 export const TERM_MIN = 8, TERM_MAX = 32;
@@ -22,7 +24,7 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 
 function load(): Prefs {
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) ?? "{}");
+    const raw = JSON.parse(getItemMigrated(KEY, LEGACY_KEY) ?? "{}");
     return {
       theme: ["dark", "light", "system"].includes(raw.theme) ? raw.theme : DEFAULT_PREFS.theme,
       uiScale: typeof raw.uiScale === "number" ? clamp(raw.uiScale, 0.8, 1.3) : DEFAULT_PREFS.uiScale,

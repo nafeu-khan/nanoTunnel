@@ -6,6 +6,7 @@ mod cron;
 mod docker;
 mod files;
 mod logs;
+mod migrate;
 mod nthome;
 mod persist;
 mod procs;
@@ -271,7 +272,7 @@ fn tunnel_list(state: State<'_, AppState>, server_id: String) -> Vec<TunnelEntry
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .manage(procs::ProcsState::default())
@@ -377,6 +378,10 @@ pub fn run() {
             nthome::nthome_remove,
             nthome::nthome_themes,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running nanoTunnel");
+        .build(tauri::generate_context!())
+        .expect("error while building nanoTunnel");
+    // Before any window/webview exists and before anything reads servers.json:
+    // move the folders of the pre-rename bundle id (com.ops.workstation) over.
+    migrate::legacy_app_dirs(&app);
+    app.run(|_, _| {});
 }

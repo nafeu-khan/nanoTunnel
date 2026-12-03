@@ -74,7 +74,7 @@ pub async fn docker_logs_follow(
     tokio::spawn(async move {
         let res = s.docker_follow_logs(&id, rx, |lines| on_lines.send(lines).is_ok()).await;
         if let Err(err) = res {
-            let _ = on_lines.send(vec![format!("[ops] log stream failed: {err}")]);
+            let _ = on_lines.send(vec![format!("[nanotunnel] log stream failed: {err}")]);
         }
         // Empty batch = the stream has ended (stopped, or the container went away).
         let _ = on_lines.send(vec![]);

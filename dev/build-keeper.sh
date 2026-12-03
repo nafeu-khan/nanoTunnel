@@ -44,4 +44,4 @@ if [ "${1:-}" = "--no-docker" ]; then
   export KEEPER_OUT="$root/target/keeper" CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}"
   exec bash -c "$script"
 fi
-exec env OPS_DOCKER_ARGS="${OPS_DOCKER_ARGS:-} -e KEEPER_OUT=/work/target/keeper" "$root/dev/run.sh" bash -c "$script"
+exec env NT_DOCKER_ARGS="${NT_DOCKER_ARGS:-${OPS_DOCKER_ARGS:-}} -e KEEPER_OUT=/work/target/keeper" "$root/dev/run.sh" bash -c "$script"

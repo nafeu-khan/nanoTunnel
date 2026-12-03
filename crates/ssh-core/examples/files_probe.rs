@@ -23,7 +23,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         connect_timeout_secs: 10,
         keepalive_secs: 45,
     };
-    let s = SshSession::connect(&opts, std::env::temp_dir().join("ops-files-kh"), Arc::new(AcceptNew)).await?;
+    let s = SshSession::connect(&opts, std::env::temp_dir().join("nanotunnel-files-kh"), Arc::new(AcceptNew)).await?;
 
     let home = s.list_dir("").await?;
     println!("home = {}", home.path);
@@ -34,7 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     check!(root.entries.first().map(|e| e.kind) == Some(ssh_core::files::EntryKind::Dir), "directories sorted first");
 
     // Unique per run, so a folder left by an aborted run never breaks the next one.
-    let dir_name = format!("ops-test-{}", std::process::id());
+    let dir_name = format!("nanotunnel-test-{}", std::process::id());
     let dir = s.mkdir(&home.path, &dir_name).await?;
     check!(s.is_dir(&dir).await?, "mkdir {dir}");
     check!(s.mkdir(&home.path, "../escape").await.is_err(), "mkdir rejects '../escape'");
@@ -45,7 +45,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     s.write_text(&f, "v2\n").await?;
     check!(s.read_text(&f).await? == "v2\n", "write_text overwrites atomically");
     let l = s.list_dir(&dir).await?;
-    check!(!l.entries.iter().any(|e| e.name.contains(".ops-")), "no temp file left behind");
+    check!(!l.entries.iter().any(|e| e.name.contains(".nanotunnel-")), "no temp file left behind");
 
     // Saving through a symlink must edit the target and keep the link a link.
     let link = format!("{dir}/link.txt");
@@ -74,7 +74,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let zero = format!("{dir}/zero.txt");
     sftp.symlink("/dev/zero", zero.as_str()).await?;
     check!(s.read_text(&zero).await.is_err(), "editor refuses a link to /dev/zero");
-    let r = s.download(&zero, &std::env::temp_dir().join("ops-zero"), |_, _| {}).await;
+    let r = s.download(&zero, &std::env::temp_dir().join("nanotunnel-zero"), |_, _| {}).await;
     check!(r.is_err(), "download refuses a link to /dev/zero: {:?}", r.err().map(|e| e.to_string()));
     s.remove(&zero).await?;
 
@@ -86,7 +86,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     check!(s.read_text(&renamed).await? == "v2\n", "rename -> {renamed}");
 
     // Upload/download 3 MiB of binary data and compare.
-    let tmp = std::env::temp_dir().join("ops-probe-data.bin");
+    let tmp = std::env::temp_dir().join("nanotunnel-probe-data.bin");
     let data: Vec<u8> = (0..3 * 1024 * 1024u32).map(|i| (i * 7 % 251) as u8).collect();
     std::fs::write(&tmp, &data)?;
     let mut calls = 0;
@@ -95,16 +95,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     check!(s.upload(&tmp, &dir, |_, _| {}).await.is_err(), "upload refuses to overwrite");
     // A dangling symlink planted under the upload's name must not be followed.
     let planted_target = format!("{dir}/planted-target");
-    let up2 = std::env::temp_dir().join("ops-probe-up2.bin");
+    let up2 = std::env::temp_dir().join("nanotunnel-probe-up2.bin");
     std::fs::write(&up2, b"x")?;
-    sftp.symlink(planted_target.as_str(), format!("{dir}/ops-probe-up2.bin").as_str()).await?;
+    sftp.symlink(planted_target.as_str(), format!("{dir}/nanotunnel-probe-up2.bin").as_str()).await?;
     check!(s.upload(&up2, &dir, |_, _| {}).await.is_err(), "upload refuses a planted dangling symlink");
     check!(!sftp.try_exists(planted_target.as_str()).await?, "...and did not create its target");
-    s.remove(&format!("{dir}/ops-probe-up2.bin")).await?;
+    s.remove(&format!("{dir}/nanotunnel-probe-up2.bin")).await?;
     std::fs::remove_file(&up2).ok();
     check!(s.read_text(&remote).await.is_err(), "editor refuses binary/large file");
 
-    let back = std::env::temp_dir().join("ops-probe-back.bin");
+    let back = std::env::temp_dir().join("nanotunnel-probe-back.bin");
     let n = s.download(&remote, &back, |_, _| {}).await?;
     check!(n == data.len() as u64 && std::fs::read(&back)? == data, "download matches upload ({n} bytes)");
 

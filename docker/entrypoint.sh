@@ -15,6 +15,6 @@ websockify --web /usr/share/novnc 6080 localhost:5900 >/tmp/websockify.log 2>&1 
 
 # Restart the app if its window is closed.
 while true; do
-  dbus-run-session -- ops-desktop || true
+  dbus-run-session -- nanoTunnel || true
   sleep 1
 done

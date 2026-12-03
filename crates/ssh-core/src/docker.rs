@@ -925,11 +925,11 @@ impl SshSession {
     }
 
     /// Stream the container's whole log to a local file (written to
-    /// `<name>.ops-part`, renamed when complete). Returns bytes written.
+    /// `<name>.nanotunnel-part`, renamed when complete). Returns bytes written.
     pub async fn docker_logs_download(&self, id: &str, local: &Path) -> DResult<u64> {
         check_container(id)?;
         let name = local.file_name().ok_or_else(|| DockerError::Invalid("local path", local.display().to_string()))?;
-        let part = local.with_file_name(format!("{}.ops-part", name.to_string_lossy()));
+        let part = local.with_file_name(format!("{}.nanotunnel-part", name.to_string_lossy()));
         let mut ch = self.open_exec(&format!("docker logs --timestamps {} 2>&1", sh_quote(id))).await?;
         let mut file = tokio::fs::File::create(&part).await?;
         let (mut total, mut code, mut head) = (0u64, None, Vec::new());

@@ -20,7 +20,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         connect_timeout_secs: 10,
         keepalive_secs: 45,
     };
-    let s = SshSession::connect(&opts, std::env::temp_dir().join("ops-tunnel-kh"), Arc::new(AcceptNew)).await?;
+    let s = SshSession::connect(&opts, std::env::temp_dir().join("nanotunnel-tunnel-kh"), Arc::new(AcceptNew)).await?;
     let t = s
         .forward_local(TunnelSpec { bind_host: "127.0.0.1".into(), local_port: 0, remote_host: "127.0.0.1".into(), remote_port: 22 })
         .await?;

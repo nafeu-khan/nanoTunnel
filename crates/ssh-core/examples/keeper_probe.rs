@@ -1,7 +1,7 @@
 //! nt-keeper (nanoTunnel's own session keeper) against a real server.
 //!
 //!   dev/build-keeper.sh
-//!   OPS_NET=host dev/run.sh cargo run -p ssh-core --example keeper_probe -- \
+//!   NT_NET=host dev/run.sh cargo run -p ssh-core --example keeper_probe -- \
 //!       <host> <port> <user> <password> [--keep] [--bin target/keeper/x86_64/nt-keeper]
 //!
 //! Uploads the binary to ~/.nanotunnel/bin/nt-keeper over SFTP, then: attach a
@@ -93,7 +93,7 @@ fn base64(data: &[u8]) -> String {
     o
 }
 
-/// Servers without the sftp subsystem (ops-sshd-b runs with NO_SFTP=1):
+/// Servers without the sftp subsystem (nanotunnel-sshd-b runs with NO_SFTP=1):
 /// base64 chunks through exec, each well under the 128 KB argument limit.
 async fn upload_exec(s: &SshSession, data: &[u8]) -> R<()> {
     let (code, _) = sh(s, "umask 077 && mkdir -p ~/.nanotunnel/bin && chmod 700 ~/.nanotunnel ~/.nanotunnel/bin && : > ~/.nanotunnel/bin/nt-keeper.part").await?;
@@ -164,7 +164,7 @@ async fn main() -> R<()> {
         connect_timeout_secs: 10,
         keepalive_secs: 45,
     };
-    let kh = std::env::temp_dir().join("ops-probe-known_hosts");
+    let kh = std::env::temp_dir().join("nanotunnel-probe-known_hosts");
     let connect = || SshSession::connect(&opts, kh.clone(), Arc::new(AcceptNew));
 
     let s1 = connect().await?;

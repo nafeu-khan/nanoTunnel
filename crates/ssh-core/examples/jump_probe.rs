@@ -20,7 +20,7 @@ fn opts(host: &str, port: &str, user: &str, pw: &str) -> ConnectOptions {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let a: Vec<String> = std::env::args().collect();
-    let kh = std::env::temp_dir().join("ops-jump-kh");
+    let kh = std::env::temp_dir().join("nanotunnel-jump-kh");
     let jump = SshSession::connect(&opts(&a[1], &a[2], &a[5], &a[6]), kh.clone(), Arc::new(AcceptNew)).await?;
     let target = SshSession::connect_via(&opts(&a[3], &a[4], &a[5], &a[6]), kh.clone(), Arc::new(AcceptNew), Some(&jump)).await?;
     let name = |s: SshSession| async move { String::from_utf8_lossy(&s.exec_capture("hostname").await.unwrap().1).trim().to_string() };

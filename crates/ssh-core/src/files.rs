@@ -226,7 +226,7 @@ impl SshSession {
             return Err(Error::Changed(path.to_string()));
         }
 
-        let tmp = format!("{target}.ops-{:016x}.tmp", random_u64());
+        let tmp = format!("{target}.nanotunnel-{:016x}.tmp", random_u64());
         let mut created = false;
         let atomic: Result<bool> = async {
             let mut attrs = FileAttributes::empty();
@@ -287,10 +287,10 @@ impl SshSession {
         }
         let total = md.len();
         let mut src = sftp.open(remote).await?;
-        // `name.ext.ops-part` (not with_extension, which would make a.tar.gz and
+        // `name.ext.nanotunnel-part` (not with_extension, which would make a.tar.gz and
         // a.tar.xz share one temp file). Created fresh: never follows a symlink.
         let mut part_name = local.file_name().ok_or_else(|| Error::InvalidName(local.display().to_string()))?.to_os_string();
-        part_name.push(".ops-part");
+        part_name.push(".nanotunnel-part");
         let part = local.with_file_name(part_name);
         match tokio::fs::remove_file(&part).await {
             Ok(()) => {}

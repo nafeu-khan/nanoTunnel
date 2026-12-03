@@ -26,7 +26,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         connect_timeout_secs: 10,
         keepalive_secs: 45,
     };
-    let s = SshSession::connect(&opts, std::env::temp_dir().join("ops-alerts-kh"), Arc::new(AcceptNew)).await?;
+    let s = SshSession::connect(&opts, std::env::temp_dir().join("nanotunnel-alerts-kh"), Arc::new(AcceptNew)).await?;
     let r = |t: f64, n: u32| RuleCfg { enabled: true, threshold: t, count: n };
     let cfg = ServerAlertConfig {
         server_name: "probe 'quoted' $(id)".into(),
@@ -67,6 +67,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             s.alerts_uninstall().await?;
             let st = s.alerts_status().await?;
             check!(!st.installed && st.cron_line.is_none() && st.version.is_none(), "uninstalled");
+
+            // A legacy install (older versions: ~/.ops, "# ops-alert") is detected as outdated,
+            // and installing migrates it (legacy line + files gone, one current line).
+            s.exec_capture("sh -c 'mkdir -p ~/.ops && printf \"#!/bin/sh\\necho 2\\n\" > ~/.ops/alert.sh && chmod 700 ~/.ops/alert.sh && (crontab -l 2>/dev/null; echo \"*/5 * * * * \\$HOME/.ops/alert.sh >/dev/null 2>&1 # ops-alert\") | crontab -'").await?;
+            let st = s.alerts_status().await?;
+            check!(st.installed && st.outdated && st.version.as_deref() == Some("2"), "legacy install detected as outdated: {st:?}");
+            let st = s.alerts_install(&cfg).await?;
+            let (_, out) = s.exec_capture("crontab -l | grep -cE '# (nanotunnel|ops)-alert$'; crontab -l | grep -c '# ops-alert$'; test -e ~/.ops && echo legacy-dir-left || echo legacy-dir-gone").await?;
+            let out = String::from_utf8_lossy(&out);
+            check!(st.installed && !st.outdated && out.split_whitespace().collect::<Vec<_>>() == ["1", "0", "legacy-dir-gone"], "legacy install migrated: {st:?} {out:?}");
+            s.alerts_uninstall().await?;
+            let st = s.alerts_status().await?;
+            check!(!st.installed && st.cron_line.is_none(), "uninstalled again");
         }
         Err(e) => {
             println!("install failed (expected without crontab): {e}");

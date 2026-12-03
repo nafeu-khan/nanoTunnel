@@ -1,4 +1,4 @@
-# Self-contained build + runtime for Ops. The host needs only Docker.
+# Self-contained build + runtime for nanoTunnel. The host needs only Docker.
 # The desktop app runs on a virtual display and is shown in your browser via noVNC.
 
 # ---------- 1. frontend ----------
@@ -24,8 +24,8 @@ COPY crates ./crates
 COPY src-tauri ./src-tauri
 COPY --from=web /src/dist ./dist
 RUN --mount=type=cache,target=/opt/cargo/registry --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p ops-desktop --features tauri/custom-protocol \
- && cp target/release/ops-desktop /ops-desktop
+    cargo build --release --locked -p nanotunnel-desktop --features tauri/custom-protocol \
+ && cp target/release/nanotunnel-desktop /nanotunnel-desktop
 
 # ---------- 3. runtime ----------
 FROM ubuntu:24.04
@@ -35,7 +35,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
  && rm -rf /var/lib/apt/lists/* \
  && useradd -m -s /bin/bash app \
  && mkdir -p /home/app/.local/share && chown -R app:app /home/app/.local
-COPY --from=build /ops-desktop /usr/local/bin/ops-desktop
+COPY --from=build /nanotunnel-desktop /usr/local/bin/nanoTunnel
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY docker/openbox-rc.xml /etc/xdg/openbox/rc.xml
 RUN printf '<meta http-equiv="refresh" content="0; url=vnc.html?autoconnect=1&resize=scale&reconnect=1">' \

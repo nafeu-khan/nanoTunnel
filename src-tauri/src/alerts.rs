@@ -210,7 +210,7 @@ mod tests {
     #[test]
     fn private_write_is_0600() {
         use std::os::unix::fs::PermissionsExt;
-        let d = std::env::temp_dir().join(format!("ops-alerts-json-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("nanotunnel-alerts-json-{}", std::process::id()));
         let p = d.join("alerts.json");
         write_private(&p, b"{}").unwrap();
         write_private(&p, b"{\"a\":1}").unwrap();

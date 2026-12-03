@@ -1,4 +1,5 @@
 import type { LogGroup } from "./api";
+import { getItemMigrated } from "../../storage";
 
 export const fmtSize = (b: number) =>
   b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(1)} KiB` : b < 1073741824 ? `${(b / 1048576).toFixed(1)} MiB` : `${(b / 1073741824).toFixed(2)} GiB`;
@@ -115,14 +116,15 @@ export function countLevels(levels: Iterable<Level>): Record<Level, number> {
 }
 
 // Chosen types ([] = all): per source for this session, plus the last choice globally (localStorage).
-const LEVELS_KEY = "ops.logs.levels";
+const LEVELS_KEY = "nanotunnel.logs.levels";
+const LEGACY_LEVELS_KEY = "ops.logs.levels"; // older versions; migrated on first read
 const sessionLevels = new Map<string, Level[]>();
 const isLevel = (x: unknown): x is Level => LEVELS.some((l) => l.id === x);
 export function loadLevels(sourceKey: string): Level[] {
   const s = sessionLevels.get(sourceKey);
   if (s) return s;
   try {
-    const v = JSON.parse(localStorage.getItem(LEVELS_KEY) ?? "[]");
+    const v = JSON.parse(getItemMigrated(LEVELS_KEY, LEGACY_LEVELS_KEY) ?? "[]");
     return Array.isArray(v) ? v.filter(isLevel) : [];
   } catch {
     return [];
@@ -146,10 +148,11 @@ export function splitStamp(line: string): [string, string] {
 
 export const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-const customKey = (serverId: string) => `ops.logs.custom.${serverId}`;
+const customKey = (serverId: string) => `nanotunnel.logs.custom.${serverId}`;
+const legacyCustomKey = (serverId: string) => `ops.logs.custom.${serverId}`; // older versions
 export function loadCustom(serverId: string): string[] {
   try {
-    const v = JSON.parse(localStorage.getItem(customKey(serverId)) ?? "[]");
+    const v = JSON.parse(getItemMigrated(customKey(serverId), legacyCustomKey(serverId)) ?? "[]");
     return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
   } catch {
     return [];

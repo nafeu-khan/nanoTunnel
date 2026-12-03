@@ -2883,6 +2883,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "nanotunnel-desktop"
+version = "0.1.0"
+dependencies = [
+ "keyring",
+ "metrics-core",
+ "serde",
+ "serde_json",
+ "ssh-core",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-notification",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "ndk"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3273,23 +3290,6 @@ name = "openssl-probe"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
-
-[[package]]
-name = "ops-desktop"
-version = "0.1.0"
-dependencies = [
- "keyring",
- "metrics-core",
- "serde",
- "serde_json",
- "ssh-core",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-notification",
- "tokio",
- "tracing",
-]
 
 [[package]]
 name = "option-ext"

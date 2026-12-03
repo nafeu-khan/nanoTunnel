@@ -27,7 +27,7 @@ use crate::{Error, Result, SshSession};
 
 /// Bumped whenever [`ALERT_SCRIPT`] changes; the UI offers "Update" when the
 /// installed script reports an older version.
-pub const SCRIPT_VERSION: &str = "2";
+pub const SCRIPT_VERSION: &str = "3";
 
 /// Marker at the end of the crontab line (exact text: the Cron feature relies on it).
 pub const CRON_MARKER: &str = "# nanotunnel-alert";
@@ -45,10 +45,10 @@ pub const ALERT_SCRIPT: &str = r##"#!/bin/sh
 #   alert.sh            run the checks once (what cron does)
 #   alert.sh --test     send a test message to every configured channel
 #   alert.sh --version  print the script version
-OPS_ALERT_VERSION=2
+NT_ALERT_VERSION=3
 
 case "${1:-}" in
-  --version|-v) echo "$OPS_ALERT_VERSION"; exit 0 ;;
+  --version|-v) echo "$NT_ALERT_VERSION"; exit 0 ;;
 esac
 
 umask 077
@@ -58,8 +58,8 @@ LC_ALL=C
 export LC_ALL
 TAB=$(printf '\t')
 
-OPS_DIR=${OPS_ALERT_DIR:-$HOME/.nanotunnel/alerts}
-STATE=$OPS_DIR/alert-state
+NT_DIR=${NT_ALERT_DIR:-$HOME/.nanotunnel/alerts}
+STATE=$NT_DIR/alert-state
 
 # --- helpers -----------------------------------------------------------------
 
@@ -191,12 +191,12 @@ cpu_snap() {
 
 if [ "${1:-}" = --json ]; then json_str "${2:-}"; echo; exit 0; fi
 
-if [ -z "${OPS_CONF_INLINE:-}" ]; then
-  if [ ! -r "$OPS_DIR/alert.conf" ]; then
-    echo "nanotunnel-alert: $OPS_DIR/alert.conf not found" >&2
+if [ -z "${NT_CONF_INLINE:-}" ]; then
+  if [ ! -r "$NT_DIR/alert.conf" ]; then
+    echo "nanotunnel-alert: $NT_DIR/alert.conf not found" >&2
     exit 1
   fi
-  . "$OPS_DIR/alert.conf"
+  . "$NT_DIR/alert.conf"
 fi
 
 : "${SERVER_NAME:=$(hostname 2>/dev/null || uname -n)}"
@@ -212,7 +212,7 @@ NOW=$(date +%s)
 # --- test --------------------------------------------------------------------
 
 if [ "${1:-}" = --test ]; then
-  echo "nanotunnel-alert $OPS_ALERT_VERSION test from $SERVER_NAME"
+  echo "nanotunnel-alert $NT_ALERT_VERSION test from $SERVER_NAME"
   if command -v curl >/dev/null 2>&1; then echo "http client: curl"
   elif command -v wget >/dev/null 2>&1; then echo "http client: wget"
   else echo "http client: none (install curl or wget)"; fi
@@ -554,7 +554,7 @@ pub struct TestResult {
     pub output: String,
 }
 
-// ------------------------------------------------------------------ remote ops
+// ------------------------------------------------------------------ remote operations
 
 /// Runs a command (optionally feeding stdin) and returns (exit code, stdout, stderr).
 async fn run(s: &SshSession, cmd: &str, stdin: Option<&[u8]>) -> Result<(Option<u32>, String, String)> {
@@ -760,7 +760,7 @@ impl SshSession {
     /// installing and with unsaved channel settings; nothing is written.
     pub async fn alerts_test(&self, cfg: &ServerAlertConfig) -> Result<TestResult> {
         let conf = render_config(cfg).map_err(other)?;
-        let input = format!("OPS_CONF_INLINE=1\n{conf}\n{ALERT_SCRIPT}");
+        let input = format!("NT_CONF_INLINE=1\n{conf}\n{ALERT_SCRIPT}");
         let (code, out, err) = run(self, "sh -s -- --test", Some(input.as_bytes())).await?;
         let mut output = out;
         if !err.trim().is_empty() {
@@ -796,7 +796,7 @@ mod tests {
     }
 
     fn tmpdir(tag: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("ops-alert-test-{tag}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("nanotunnel-alert-test-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -833,7 +833,7 @@ mod tests {
                 assert!(!l.contains(bad), "bash-ism {bad:?} on line {}: {l}", i + 1);
             }
         }
-        assert!(ALERT_SCRIPT.contains(&format!("OPS_ALERT_VERSION={SCRIPT_VERSION}\n")));
+        assert!(ALERT_SCRIPT.contains(&format!("NT_ALERT_VERSION={SCRIPT_VERSION}\n")));
     }
 
     #[test]
@@ -913,7 +913,7 @@ mod tests {
 
     #[test]
     fn parses_status_output() {
-        let out = "CRONTAB=1\nCRON=*/5 * * * * $HOME/.nanotunnel/alerts/alert.sh >/dev/null 2>&1 # nanotunnel-alert\nVERSION=2\n\
+        let out = "CRONTAB=1\nCRON=*/5 * * * * $HOME/.nanotunnel/alerts/alert.sh >/dev/null 2>&1 # nanotunnel-alert\nVERSION=3\n\
                    LAST=1700000000 cpu=12.5 mem=40.1 swap=- load=0.10 disk=55\n\
                    EVENT=1700000000\tfired\tdisk:/var lib\t91\t85\twebhook: FAILED (HTTP 500); \n\
                    EVENT=garbage\n";
@@ -933,6 +933,9 @@ mod tests {
         assert!(!none.crontab && !none.installed && none.version.is_none());
         let old = parse_status("CRONTAB=1\nCRON=* * * * * x # nanotunnel-alert\nVERSION=0\n");
         assert!(old.installed && old.outdated);
+        // a v2 script (it used OPS_* variable names) still answers --version and is offered an update
+        let v2 = parse_status("CRONTAB=1\nCRON=*/5 * * * * $HOME/.nanotunnel/alerts/alert.sh >/dev/null 2>&1 # nanotunnel-alert\nVERSION=2\n");
+        assert!(v2.installed && v2.outdated);
         assert_eq!(old.interval_min, Some(1));
         // a legacy (~/.ops, "# ops-alert") install is recognised and offered as an update
         let legacy = parse_status("CRONTAB=1\nCRON=*/5 * * * * $HOME/.ops/alert.sh >/dev/null 2>&1 # ops-alert\nVERSION=1\n");
@@ -1048,7 +1051,7 @@ mod tests {
             .args(&sh[1..])
             .arg(dir.join("alert.sh"))
             .args(args)
-            .env("OPS_ALERT_DIR", dir)
+            .env("NT_ALERT_DIR", dir)
             .output()
             .unwrap()
     }
@@ -1115,10 +1118,10 @@ mod tests {
         use std::io::Write;
         let mut c = cfg();
         c.channels.webhook_url = "http://127.0.0.1:9/x".into();
-        let input = format!("OPS_CONF_INLINE=1\n{}\n{ALERT_SCRIPT}", render_config(&c).unwrap());
+        let input = format!("NT_CONF_INLINE=1\n{}\n{ALERT_SCRIPT}", render_config(&c).unwrap());
         let mut child = Command::new("sh")
             .args(["-s", "--", "--test"])
-            .env("OPS_ALERT_DIR", "/nonexistent-ops")
+            .env("NT_ALERT_DIR", "/nonexistent-nanotunnel")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .spawn()

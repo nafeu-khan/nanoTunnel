@@ -5,9 +5,12 @@
 //! reads of `/etc/crontab` and `/etc/cron.d/*`. Saving is one exec to re-read,
 //! SFTP for the backup and one `crontab -` exec. Nothing runs on a timer.
 //!
-//! Ops metadata lives in the crontab itself:
-//! - `# ops-name: <name>` directly above a job names it;
-//! - `#ops-paused# <job line>` is a paused job;
+//! nanoTunnel metadata lives in the crontab itself:
+//! - `# nanotunnel-name: <name>` directly above a job names it;
+//! - `#nanotunnel-paused# <job line>` is a paused job;
+//! - the legacy spellings `# ops-name:` / `#ops-paused# ` written by older
+//!   versions are still parsed; a line we rewrite gets the new spelling, every
+//!   other line (legacy or not) is kept byte for byte;
 //! - lines ending in `# nanotunnel-alert` (or the legacy `# ops-alert`) belong
 //!   to the Alerts feature: never modified here and always preserved byte for byte.
 //!
@@ -55,11 +58,15 @@ fn msg(s: impl Into<String>) -> CronError {
     CronError::Msg(s.into())
 }
 
-pub const PAUSED_PREFIX: &str = "#ops-paused# ";
+pub const PAUSED_PREFIX: &str = "#nanotunnel-paused# ";
+/// Paused-job prefix written by older versions; still parsed, never written.
+pub const LEGACY_PAUSED_PREFIX: &str = "#ops-paused# ";
 pub const ALERT_MARKER: &str = crate::alerts::CRON_MARKER;
 /// Marker of alert lines installed by older versions; still treated as managed.
 pub const LEGACY_ALERT_MARKER: &str = crate::alerts::LEGACY_CRON_MARKER;
-pub const NAME_PREFIX: &str = "# ops-name:";
+pub const NAME_PREFIX: &str = "# nanotunnel-name:";
+/// Job-name comment written by older versions; still parsed, never written.
+pub const LEGACY_NAME_PREFIX: &str = "# ops-name:";
 pub const CHANGED_MSG: &str = "Crontab changed on the server — reload";
 const KEEP_BACKUPS: usize = 10;
 const RUN_TIMEOUT_SECS: u64 = 300;
@@ -450,13 +457,14 @@ pub struct CronJob {
     /// 0-based index of the job's line in the crontab text.
     pub line: usize,
     pub name: Option<String>,
-    /// Line of the `# ops-name:` comment, if any.
+    /// Line of the `# nanotunnel-name:` (or legacy `# ops-name:`) comment, if any.
     pub name_line: Option<usize>,
     /// Normalised schedule: "*/5 * * * *" or "@daily".
     pub schedule: String,
     pub command: String,
     pub paused: bool,
-    /// Ends in `# ops-alert`: owned by the Alerts feature, read-only here.
+    /// Ends in `# nanotunnel-alert` (or legacy `# ops-alert`): owned by the Alerts
+    /// feature, read-only here.
     pub managed: bool,
     pub description: String,
     pub next_runs: Vec<i64>,
@@ -490,7 +498,7 @@ pub struct ParsedCrontab {
 enum Entry {
     Blank,
     Comment,
-    OpsName(String),
+    JobName(String),
     Env(EnvVar),
     Job { paused: bool, schedule: String, user: Option<String>, command: String },
     Invalid(String),
@@ -562,13 +570,18 @@ fn parse_job(s: &str, system: bool) -> Result<(String, Option<String>, String), 
     Ok((schedule, user, command.to_string()))
 }
 
+/// `t` without its paused prefix (current or legacy), whitespace after it kept.
+fn strip_paused(t: &str) -> Option<&str> {
+    t.strip_prefix(PAUSED_PREFIX.trim_end()).or_else(|| t.strip_prefix(LEGACY_PAUSED_PREFIX.trim_end()))
+}
+
 fn classify(raw: &str, system: bool) -> Entry {
     let line = raw.trim_end_matches('\r');
     let t = line.trim_start_matches(is_ws);
     if t.trim_end().is_empty() {
         return Entry::Blank;
     }
-    if let Some(inner) = t.strip_prefix(PAUSED_PREFIX.trim_end()) {
+    if let Some(inner) = strip_paused(t) {
         if inner.starts_with(is_ws) {
             if let Ok((schedule, user, command)) = parse_job(inner, system) {
                 return Entry::Job { paused: true, schedule, user, command };
@@ -578,8 +591,9 @@ fn classify(raw: &str, system: bool) -> Entry {
     }
     if t.starts_with('#') {
         let c = t.trim_start_matches('#').trim_start_matches(is_ws);
-        if let Some(name) = c.strip_prefix("ops-name:") {
-            return Entry::OpsName(name.trim().to_string());
+        let name_tag = |p: &'static str| p.trim_start_matches('#').trim_start();
+        if let Some(name) = c.strip_prefix(name_tag(NAME_PREFIX)).or_else(|| c.strip_prefix(name_tag(LEGACY_NAME_PREFIX))) {
+            return Entry::JobName(name.trim().to_string());
         }
         return Entry::Comment;
     }
@@ -616,7 +630,7 @@ pub fn parse_crontab(text: &str, now: i64, offset_secs: i32) -> ParsedCrontab {
             Entry::Invalid(err) => out.invalid.push(InvalidLine { line: i, text: lines[i].to_string(), error: err.clone() }),
             Entry::Job { paused, schedule, command, .. } => {
                 let (name, name_line) = match i.checked_sub(1).map(|p| (p, &entries[p])) {
-                    Some((p, Entry::OpsName(n))) => (Some(n.clone()).filter(|n| !n.is_empty()), Some(p)),
+                    Some((p, Entry::JobName(n))) => (Some(n.clone()).filter(|n| !n.is_empty()), Some(p)),
                     _ => (None, None),
                 };
                 let s = parse_schedule(schedule).expect("validated");
@@ -777,6 +791,12 @@ pub fn apply_change(text: &str, change: &CronChange) -> Result<String, String> {
             if j.name.is_some() {
                 copy[0] = format!("{NAME_PREFIX} {} (copy)", j.name.as_deref().unwrap_or_default());
             }
+            // The copy is a new line we write: give a legacy paused prefix the new spelling.
+            let last = copy.len() - 1;
+            let t = copy[last].trim_start_matches(is_ws);
+            if let Some(inner) = t.strip_prefix(LEGACY_PAUSED_PREFIX.trim_end()) {
+                copy[last] = format!("{}{}", PAUSED_PREFIX.trim_end(), inner);
+            }
             lines.splice(j.line + 1..j.line + 1, copy);
         }
         CronChange::SetPaused { lines: targets, paused } => {
@@ -789,7 +809,7 @@ pub fn apply_change(text: &str, change: &CronChange) -> Result<String, String> {
                     format!("{PAUSED_PREFIX}{}", j.raw.trim_start_matches(is_ws))
                 } else {
                     let t = j.raw.trim_start_matches(is_ws);
-                    t.strip_prefix(PAUSED_PREFIX.trim_end()).unwrap_or(t).trim_start_matches(is_ws).to_string()
+                    strip_paused(t).unwrap_or(t).trim_start_matches(is_ws).to_string()
                 };
             }
         }
@@ -844,8 +864,8 @@ pub struct CronOverview {
     pub system: SystemCron,
 }
 
-const SEP: &str = "---ops---\n";
-const EXIT: &str = "---ops-exit:";
+const SEP: &str = "---nanotunnel---\n";
+const EXIT: &str = "---nanotunnel-exit:";
 
 fn load_script() -> String {
     let script = format!(
@@ -1364,13 +1384,13 @@ mod tests {
         assert!(preview("0 0 31 2 *", now, 0).description.contains("never"));
     }
 
-    const SAMPLE: &str = "# m h dom mon dow command\nMAILTO=\"ops@example.com\"\nPATH = /usr/local/bin:/usr/bin:/bin\n\n# ops-name: Backup db\n30 2 * * 1,5 /usr/local/bin/backup.sh --full > /tmp/b.log 2>&1\n#ops-paused# */5 * * * * echo paused\n@reboot   /opt/start.sh\n*/1 * * * * /usr/bin/check-disk # ops-alert\nnot a job line\n0 0 * * * printf 'a\\%%b%%c'\n  \t\n";
+    const SAMPLE: &str = "# m h dom mon dow command\nMAILTO=\"me@example.com\"\nPATH = /usr/local/bin:/usr/bin:/bin\n\n# nanotunnel-name: Backup db\n30 2 * * 1,5 /usr/local/bin/backup.sh --full > /tmp/b.log 2>&1\n#nanotunnel-paused# */5 * * * * echo paused\n@reboot   /opt/start.sh\n*/1 * * * * /usr/bin/check-disk # ops-alert\nnot a job line\n0 0 * * * printf 'a\\%%b%%c'\n  \t\n";
 
     #[test]
     fn parse_crontab_sample() {
         let p = parse_crontab(SAMPLE, ts(2026, 11, 26, 10, 0), 0);
         assert_eq!(p.env, vec![
-            EnvVar { name: "MAILTO".into(), value: "ops@example.com".into() },
+            EnvVar { name: "MAILTO".into(), value: "me@example.com".into() },
             EnvVar { name: "PATH".into(), value: "/usr/local/bin:/usr/bin:/bin".into() },
         ]);
         assert_eq!(p.jobs.len(), 5);
@@ -1409,14 +1429,14 @@ mod tests {
     #[test]
     fn edits_preserve_other_lines() {
         let keep = |out: &str| {
-            for l in ["# m h dom mon dow command", "MAILTO=\"ops@example.com\"", "PATH = /usr/local/bin:/usr/bin:/bin", "not a job line", "*/1 * * * * /usr/bin/check-disk # ops-alert", "  \t", "0 0 * * * printf 'a\\%%b%%c'"] {
+            for l in ["# m h dom mon dow command", "MAILTO=\"me@example.com\"", "PATH = /usr/local/bin:/usr/bin:/bin", "not a job line", "*/1 * * * * /usr/bin/check-disk # ops-alert", "  \t", "0 0 * * * printf 'a\\%%b%%c'"] {
                 assert!(out.lines().any(|x| x == l), "lost {l:?} in\n{out}");
             }
         };
         // Add
         let out = apply_change(SAMPLE, &CronChange::Add { job: spec(Some("New"), "*/10  *  * * *", "echo new") }).unwrap();
         assert!(out.starts_with(SAMPLE));
-        assert!(out.ends_with("# ops-name: New\n*/10 * * * * echo new\n"));
+        assert!(out.ends_with("# nanotunnel-name: New\n*/10 * * * * echo new\n"));
         // Update replaces the name comment and the line
         let out = apply_change(SAMPLE, &CronChange::Update { line: 5, job: spec(None, "@daily", "/bin/true") }).unwrap();
         assert!(!out.contains("Backup db") && out.contains("\n@daily /bin/true\n"));
@@ -1428,17 +1448,64 @@ mod tests {
         keep(&out);
         // Duplicate
         let out = apply_change(SAMPLE, &CronChange::Duplicate { line: 5 }).unwrap();
-        assert!(out.contains("# ops-name: Backup db (copy)\n30 2 * * 1,5 /usr/local/bin/backup.sh"));
+        assert!(out.contains("# nanotunnel-name: Backup db (copy)\n30 2 * * 1,5 /usr/local/bin/backup.sh"));
         assert_eq!(out.matches("backup.sh").count(), 2);
         keep(&out);
         // Pause / resume round trip is byte-exact
         let out = apply_change(SAMPLE, &CronChange::SetPaused { lines: vec![5, 7], paused: true }).unwrap();
-        assert!(out.contains("#ops-paused# 30 2 * * 1,5 /usr/local/bin/backup.sh"));
-        assert!(out.contains("#ops-paused# @reboot   /opt/start.sh"));
+        assert!(out.contains("#nanotunnel-paused# 30 2 * * 1,5 /usr/local/bin/backup.sh"));
+        assert!(out.contains("#nanotunnel-paused# @reboot   /opt/start.sh"));
         let back = apply_change(&out, &CronChange::SetPaused { lines: vec![5, 6, 7], paused: false }).unwrap();
         assert!(back.contains("\n*/5 * * * * echo paused\n"));
         let again = apply_change(&back, &CronChange::SetPaused { lines: vec![6], paused: true }).unwrap();
         assert_eq!(again, SAMPLE);
+    }
+
+    /// SAMPLE as older versions wrote it (`# ops-name:`, `#ops-paused# `).
+    fn legacy_sample() -> String {
+        SAMPLE.replace(NAME_PREFIX, LEGACY_NAME_PREFIX).replace(PAUSED_PREFIX, LEGACY_PAUSED_PREFIX)
+    }
+
+    #[test]
+    fn legacy_markers_parse() {
+        let legacy = legacy_sample();
+        assert!(legacy.contains("\n# ops-name: Backup db\n") && legacy.contains("\n#ops-paused# */5"));
+        let (a, b) = (parse_crontab(SAMPLE, 0, 0), parse_crontab(&legacy, 0, 0));
+        assert_eq!(a.jobs.len(), b.jobs.len());
+        for (x, y) in a.jobs.iter().zip(&b.jobs) {
+            assert_eq!((x.line, &x.name, x.name_line, &x.schedule, &x.command, x.paused, x.managed), (y.line, &y.name, y.name_line, &y.schedule, &y.command, y.paused, y.managed));
+        }
+        assert_eq!(b.jobs[0].name.as_deref(), Some("Backup db"));
+        assert!(b.jobs[1].paused && b.jobs[1].command == "echo paused");
+        // "#ops-paused#" not followed by a valid job stays a plain comment
+        assert!(parse_crontab("#ops-paused#\n#nanotunnel-paused# nonsense\n", 0, 0).jobs.is_empty());
+    }
+
+    #[test]
+    fn legacy_markers_edit() {
+        let legacy = legacy_sample();
+        // Untouched legacy lines stay byte for byte
+        let out = apply_change(&legacy, &CronChange::SetPaused { lines: vec![7], paused: true }).unwrap();
+        assert!(out.contains("\n# ops-name: Backup db\n30 2 * * 1,5 ") && out.contains("\n#ops-paused# */5 * * * * echo paused\n"));
+        assert!(out.contains("\n#nanotunnel-paused# @reboot   /opt/start.sh\n"), "newly paused job gets the new prefix");
+        let out = apply_change(&legacy, &CronChange::Add { job: spec(None, "@hourly", "date") }).unwrap();
+        assert!(out.starts_with(&legacy));
+        // Resuming a legacy-paused job removes the legacy prefix
+        let out = apply_change(&legacy, &CronChange::SetPaused { lines: vec![6], paused: false }).unwrap();
+        assert!(out.contains("\n*/5 * * * * echo paused\n") && !out.contains("paused#"));
+        // Updating a legacy-named job rewrites its name comment with the new marker
+        let out = apply_change(&legacy, &CronChange::Update { line: 5, job: spec(Some("Backup db"), "30 2 * * 1,5", "/bin/backup") }).unwrap();
+        assert!(out.contains("\n# nanotunnel-name: Backup db\n30 2 * * 1,5 /bin/backup\n") && !out.contains("ops-name"));
+        // A duplicate is a new line: new markers; the original stays as it was
+        let out = apply_change(&legacy, &CronChange::Duplicate { line: 5 }).unwrap();
+        assert!(out.contains("# ops-name: Backup db\n") && out.contains("# nanotunnel-name: Backup db (copy)\n"));
+        let out = apply_change(&legacy, &CronChange::Duplicate { line: 6 }).unwrap();
+        assert_eq!(out.matches("#ops-paused# */5 * * * * echo paused\n").count(), 1);
+        assert_eq!(out.matches("#nanotunnel-paused# */5 * * * * echo paused\n").count(), 1);
+        // Deleting a legacy-named job removes its name comment too
+        let out = apply_change(&legacy, &CronChange::Delete { line: 5 }).unwrap();
+        assert!(!out.contains("Backup db") && !out.contains("backup.sh"));
+        assert!(parse_crontab(&out, 0, 0).jobs.iter().all(|j| j.name.is_none()));
     }
 
     #[test]
@@ -1458,7 +1525,7 @@ mod tests {
         assert_eq!(apply_change("", &CronChange::Add { job: spec(None, "@hourly", "date") }).unwrap(), "@hourly date\n");
         assert_eq!(apply_change("@hourly date\n", &CronChange::Delete { line: 0 }).unwrap(), "");
         // Missing trailing newline is fixed on write
-        assert_eq!(apply_change("# a\n@hourly date", &CronChange::SetPaused { lines: vec![1], paused: true }).unwrap(), "# a\n#ops-paused# @hourly date\n");
+        assert_eq!(apply_change("# a\n@hourly date", &CronChange::SetPaused { lines: vec![1], paused: true }).unwrap(), "# a\n#nanotunnel-paused# @hourly date\n");
     }
 
     #[test]
@@ -1481,16 +1548,16 @@ mod tests {
 
     #[test]
     fn load_output() {
-        let l = parse_load_output("1764151200 +0600 +06\ndev\n---ops---\n# x\n0 1 * * * a\n---ops-exit:0\n").unwrap();
+        let l = parse_load_output("1764151200 +0600 +06\ndev\n---nanotunnel---\n# x\n0 1 * * * a\n---nanotunnel-exit:0\n").unwrap();
         assert_eq!((l.now, l.offset, l.tz.as_str(), l.user.as_str()), (1_764_151_200, 21_600, "+06", "dev"));
         assert_eq!(l.text, "# x\n0 1 * * * a\n");
         assert!(l.has_crontab);
         // No trailing newline in the crontab is preserved exactly
-        let l = parse_load_output("1 -0330 NST\nu\n---ops---\n0 1 * * * a---ops-exit:0\n").unwrap();
+        let l = parse_load_output("1 -0330 NST\nu\n---nanotunnel---\n0 1 * * * a---nanotunnel-exit:0\n").unwrap();
         assert_eq!((l.text.as_str(), l.offset), ("0 1 * * * a", -(3 * 3600 + 30 * 60)));
-        let l = parse_load_output("1 +0000 UTC\nu\n---ops---\nno crontab for u\n---ops-exit:1\n").unwrap();
+        let l = parse_load_output("1 +0000 UTC\nu\n---nanotunnel---\nno crontab for u\n---nanotunnel-exit:1\n").unwrap();
         assert!(!l.has_crontab && l.text.is_empty());
-        assert!(parse_load_output("1 +0000 UTC\nu\n---ops---\nsh: crontab: not found\n---ops-exit:127\n").unwrap_err().contains("not installed"));
+        assert!(parse_load_output("1 +0000 UTC\nu\n---nanotunnel---\nsh: crontab: not found\n---nanotunnel-exit:127\n").unwrap_err().contains("not installed"));
         assert!(parse_load_output("garbage").is_err());
     }
 

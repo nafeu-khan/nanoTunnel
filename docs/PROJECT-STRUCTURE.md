@@ -5,17 +5,19 @@ and releasing, see [RUNBOOK.md](RUNBOOK.md).
 
 > **Naming:** the app is shown to users as **nanoTunnel** (`productName` and window
 > title in `src-tauri/tauri.conf.json`, `index.html`, the sidebar brand in `App.tsx`).
-> Internal identifiers keep the old working name *ops* on purpose and must not be
-> renamed casually: the bundle id `com.ops.workstation` decides where saved servers,
-> known_hosts and keychain entries live (changing it "loses" them for existing users),
-> and crate/package names (`ops-desktop`, `ssh-core`) are just build names. On servers
-> the old name is retired: files live in `~/.nanotunnel` and the alert cron marker is
-> `# nanotunnel-alert`. The legacy `~/.ops/` and `# ops-alert` written by older versions
-> are still recognised and migrated on reinstall (see "nanoTunnel home" below).
+> Internal identifiers use it too: bundle id `com.nanotunnel.app`, crate
+> `nanotunnel-desktop` (lib `nanotunnel_desktop_lib`; the installed executable is
+> `nanoTunnel` via `mainBinaryName` in tauri.conf.json), dev images `nanotunnel-*`.
+> The old working name *ops* survives only as **legacy** that is still recognised:
+> on first start the desktop app moves the old data dir (`com.ops.workstation`) and
+> keychain entries to the new identifier (see "Where user data is stored"); Android
+> got a new app id, so it installs as a new app. On servers, the legacy `~/.ops/`,
+> `# ops-alert`, `# ops-name:` and `#ops-paused#` written by older versions are still
+> parsed and migrated/cleaned up (see "nanoTunnel home" below).
 
 ## Overview
 
-Ops is an SSH client with a server dashboard. It runs on Linux, Windows, macOS
+nanoTunnel is an SSH client with a server dashboard. It runs on Linux, Windows, macOS
 and Android from one codebase. It is a desktop/mobile app that you give to other
 people; nothing here is a hosted service.
 
@@ -53,7 +55,7 @@ none of these is used (the default), nothing is installed.
 ## Architecture
 
 ```
-┌──────────────────────────── Ops app (user's computer / phone) ────────────────────────────┐
+┌─────────────────────── nanoTunnel app (user's computer / phone) ────────────────────────────┐
 │                                                                                             │
 │  Frontend (src/, webview)                                                                   │
 │   App.tsx · store.ts (zustand) · components/*  ──►  api.ts  (typed invoke wrappers)        │
@@ -109,7 +111,7 @@ Tauri terms used in this document:
 | Channel | A one-way stream from Rust to JS, passed as a command argument (`Channel<T>`). Used for terminal output, monitor events, transfer progress and followed log lines (Logs view, Docker container logs). |
 | Event | A global broadcast (`app.emit` / `listen`). Used for `hostkey-prompt` and `window-hidden`. |
 | Capability | `src-tauri/capabilities/default.json`: which built-in Tauri/plugin APIs the window may use. |
-| Plugin | A Tauri add-on with a Rust part (`.plugin(...)` in `lib.rs`) and an npm part. Ops uses `tauri-plugin-dialog` (file pickers, and the native yes/no dialog behind `src/ask.ts`) and `tauri-plugin-notification` 2.8.1 (OS notifications for alerts). |
+| Plugin | A Tauri add-on with a Rust part (`.plugin(...)` in `lib.rs`) and an npm part. nanoTunnel uses `tauri-plugin-dialog` (file pickers, and the native yes/no dialog behind `src/ask.ts`) and `tauri-plugin-notification` 2.8.1 (OS notifications for alerts). |
 
 ## Directory tree
 
@@ -117,7 +119,7 @@ Tauri terms used in this document:
 are not shown (see the end of this section).
 
 ```
-ops/
+nanotunnel/
 ├── Cargo.toml                 Rust workspace: members metrics-core, ssh-core, nt-keeper, src-tauri; shared dep
 │                              versions; [profile.keeper] (opt-level z, LTO, strip, panic=abort) for nt-keeper
 ├── Cargo.lock
@@ -183,21 +185,22 @@ ops/
 │           ├── keeper_probe.rs  nt-keeper end to end: detach/reattach, redraw, resize, alt-screen, kill, idle cost
 │           └── nthome_probe.rs  ~/.nanotunnel install → styled PTY → persistent styled session → remove
 │
-├── src-tauri/                 The Tauri app crate (package "ops-desktop", lib "ops_desktop_lib")
+├── src-tauri/                 The Tauri app crate (package "nanotunnel-desktop", lib "nanotunnel_desktop_lib")
 │   ├── Cargo.toml             Deps: tauri 2, tauri-plugin-dialog, tauri-plugin-notification, ssh-core, serde_json, keyring 4 (desktop only)
 │   ├── build.rs               tauri_build::build()
-│   ├── tauri.conf.json        App name, identifier com.ops.workstation, window, CSP, bundle icons
+│   ├── tauri.conf.json        App name, identifier com.nanotunnel.app, window, CSP, bundle icons
 │   ├── capabilities/
 │   │   └── default.json       Window "main" may use core:default + dialog open/save/message + notification:default
 │   │                          (+ webview zoom) only
 │   ├── icons/                 App icons for every platform (generated)
 │   ├── gen/android/           Generated Android Gradle project (committed; see below)
 │   └── src/
-│       ├── main.rs            Desktop entry point → ops_desktop_lib::run()
+│       ├── main.rs            Desktop entry point → nanotunnel_desktop_lib::run()
 │       ├── lib.rs             AppState/Registry, host-key prompt bridge, connect/terminal/monitor/
 │       │                      tunnel commands, window-hidden event, generate_handler! list
 │       ├── servers.rs         servers.json load/save (ServerProfile)
 │       ├── secrets.rs         OS keychain get/set/delete (stubs on Android/iOS)
+│       ├── migrate.rs         First start after the rename: move com.ops.workstation folders to com.nanotunnel.app
 │       ├── files.rs           File-manager + ~/.ssh/config import commands, throttled progress
 │       ├── sysinfo.rs         sysinfo_* commands; decodes `ip -j addr` JSON
 │       ├── persist.rs         persist_list / persist_kill
@@ -212,6 +215,7 @@ ops/
 │   ├── main.tsx               Waits ≤1.5 s for the bundled font, then renders <App/>
 │   ├── App.tsx                Layout: sidebar server list, toolbar, view switch, connect logic, starts the alert engine
 │   ├── store.ts               zustand store: servers, per-server live state, poll-mode decisions
+│   ├── storage.ts             getItemMigrated(): read a localStorage key, moving a legacy ops.* key once
 │   ├── api.ts                 Typed wrappers for the core Tauri commands + shared TS types
 │   ├── ask.ts                 ask(): native yes/no dialog. Never use window.confirm/alert/prompt
 │   ├── icons.tsx              Nerd Font icon glyphs (<I n="..."/>), file-type icons
@@ -241,8 +245,8 @@ ops/
 │   ├── gui.sh                 Run the built app on a virtual display; click/type/screenshot
 │   ├── test-installers.sh     Install .deb and AppImage in clean Ubuntu containers + screenshot
 │   ├── sign-apk.sh            zipalign + sign the Android APK with the release keystore
-│   ├── toolchain/Dockerfile   Image "ops-toolchain": Ubuntu 24.04, Rust 1.100.0, Node 22, Tauri libs, musl targets
-│   ├── android/Dockerfile     Image "ops-android": ops-toolchain + JDK 17 + Android SDK/NDK
+│   ├── toolchain/Dockerfile   Image "nanotunnel-toolchain": Ubuntu 24.04, Rust 1.100.0, Node 22, Tauri libs, musl targets
+│   ├── android/Dockerfile     Image "nanotunnel-android": nanotunnel-toolchain + JDK 17 + Android SDK/NDK
 │   ├── sshd/                  Throwaway OpenSSH test servers (Dockerfile + run.sh)
 │   └── linux-build/           Older build container that reuses the HOST's ~/.cargo (LEGACY, do not use)
 │
@@ -250,7 +254,7 @@ ops/
 │   ├── Dockerfile             3-stage build: frontend → Rust release binary → runtime with Xvfb/noVNC
 │   ├── entrypoint.sh          Starts Xvfb, openbox, x11vnc, websockify; restarts app if closed
 │   └── openbox-rc.xml         Kiosk window settings
-├── docker-compose.yml         Service "ops" (127.0.0.1:6080) + optional "sshd-test" (profile test)
+├── docker-compose.yml         Service "nanotunnel" (127.0.0.1:6080) + optional "sshd-test" (profile test)
 │
 ├── .github/workflows/
 │   └── release.yml            CI: builds Linux/Windows/macOS installers + Android APK on a v* tag
@@ -264,7 +268,7 @@ Not in git (ignored), but you will see them on disk:
 | `target/toolchain/` | Cargo output from `dev/run.sh` (debug/, release/, Android triples, `release/bundle/{deb,rpm,appimage}`) |
 | `target/keeper/` | `{x86_64,aarch64,armv7}/nt-keeper` + `SHA256SUMS` from `dev/build-keeper.sh`. `crates/ssh-core/build.rs` embeds them into the app (override the folder with `NT_KEEPER_DIR`); if missing, the app builds but installing the keeper fails with "nt-keeper not built (run dev/build-keeper.sh)". |
 | `target/gui-shots/`, `target/installer-tests/` | Screenshots from `dev/gui.sh` and `dev/test-installers.sh` |
-| `target/Ops_android_universal.apk` | Signed APK from `dev/sign-apk.sh` |
+| `target/nanoTunnel_android_universal.apk` | Signed APK from `dev/sign-apk.sh` |
 | `target/linux-docker/`, `target/debug/` | Output of older build paths (safe to delete) |
 | `.cache/cargo/`, `.cache/home/` | Cargo registry and the container's `$HOME` (npm cache, Gradle, etc.) |
 | `.cache/gui-home/` | `$HOME` of the GUI test container: app data, `app.log` |
@@ -277,7 +281,7 @@ Not in git (ignored), but you will see them on disk:
 About `src-tauri/gen/android/`: Tauri generated it with `tauri android init`.
 It is a normal Gradle project; Tauri's Gradle plugin (`buildSrc/.../RustPlugin.kt`)
 calls cargo to build the Rust library for each Android ABI. You normally don't
-edit it. Settings worth knowing: `applicationId`/namespace `com.ops.workstation`,
+edit it. Settings worth knowing: `applicationId`/namespace `com.nanotunnel.app`,
 `minSdk = 24` (Android 7.0), `compileSdk`/`targetSdk = 37`, permission
 `INTERNET` only.
 
@@ -330,7 +334,7 @@ of the first attach. Tests: `dev/run.sh cargo test -p nt-keeper` (8).
 | `sysinfo.rs` | System view. `sysinfo_inventory()`: OS (`/etc/os-release`), kernel, hostname, uptime, CPU, memory and listening sockets (`/proc/net/{tcp,tcp6,udp,udp6}`), **all by SFTP reads** (one `uname -m` only if the architecture can't be inferred). One exec each, on demand: `sysinfo_interfaces()` (`ip -j addr`, else `ip -o addr`, else `hostname -I`; the JSON is decoded in `src-tauri/src/sysinfo.rs`), `sysinfo_processes()` (GNU `ps -eo ... --sort=-pcpu`, busybox fallback; hides its own probe), `sysinfo_kill(pid, force)` (`kill -TERM` / `-KILL`, pid validated as a number), `sysinfo_services()` (`systemctl list-units --type=service --all`), `sysinfo_service_status(unit)` (`systemctl status -n 30`). Services are shown, not started/stopped. |
 | `docker.rs` | Docker view. Agentless: every operation is one `docker` CLI command over exec (`docker version`, `ps -a`, `stats --no-stream`, `inspect`, `logs`, `images`, `rmi`, `image prune -f`, `system df`, `volume ls`, `network ls`, `compose -p ... up -d/down/restart/pull`), output parsed from `--format '{{json .}}'`. Container actions: start, stop, restart, pause, unpause, remove (`rm` without `-f`, so a running container is refused). Container ids/names are validated before use. `docker_follow_logs()` runs ONE `docker logs -f --tail 0` while the user follows. `DockerError` turns "permission denied ... docker.sock" into a hint (add the user to the `docker` group). Needs `serde_json` (now a dependency of ssh-core). |
 | `logs.rs` | Logs view. `logs_discover()` lists `/var/log` two levels deep over SFTP (groups, rotated/compressed files) and checks once for `journalctl`. `log_tail()` reads backwards in chunks (≤ 8 MiB, ≤ 5000 lines, lines cut at 64 KiB). `log_follow()` opens the file once and fstat's the **open SFTP handle** every 1.5 s (no process); every 4th poll it also stats the path to detect rotation; truncation is seen on the handle. More than 4 MiB appearing between polls skips to the last 1 MiB. `journal_view()` = one `journalctl -n N` exec; `journal_follow()` = ONE `journalctl -f` while following. `log_download()` copies at most the last 50 MiB (compressed files whole or refused). `friendly_error()` adds the "add the user to adm/systemd-journal" hint. |
-| `cron.rs` | Cron view. Pure parts (unit-tested): schedule parser, `next_runs`, human `describe`, `parse_crontab` (keeps unknown lines verbatim; `# ops-name:` above a job names it, `#ops-paused# ` prefix pauses it, lines ending `# nanotunnel-alert` or the legacy `# ops-alert` are marked *managed* and never changed), `apply_change` (add/update/delete/duplicate/pause). Remote: `cron_load()` = one exec (`date` + `crontab -l`) plus SFTP reads of `/etc/crontab`, `/etc/cron.d/*`, `/etc/cron.{hourly,daily,weekly,monthly}`. `cron_save(base, change)` (see "Cron editing"). `cron_run()` runs a job's command now (`sh -c` in `$HOME`, crontab env vars, 300 s limit via `timeout` if present, output capped at 1 MiB). `cron_timers()` = `systemctl list-timers --all`. |
+| `cron.rs` | Cron view. Pure parts (unit-tested): schedule parser, `next_runs`, human `describe`, `parse_crontab` (keeps unknown lines verbatim; `# nanotunnel-name:` above a job names it, `#nanotunnel-paused# ` prefix pauses it (the legacy `# ops-name:` / `#ops-paused# ` are still parsed), lines ending `# nanotunnel-alert` or the legacy `# ops-alert` are marked *managed* and never changed), `apply_change` (add/update/delete/duplicate/pause). Remote: `cron_load()` = one exec (`date` + `crontab -l`) plus SFTP reads of `/etc/crontab`, `/etc/cron.d/*`, `/etc/cron.{hourly,daily,weekly,monthly}`. `cron_save(base, change)` (see "Cron editing"). `cron_run()` runs a job's command now (`sh -c` in `$HOME`, crontab env vars, 300 s limit via `timeout` if present, output capped at 1 MiB). `cron_timers()` = `systemctl list-timers --all`. |
 | `alerts.rs` | "On server" alerts. `ALERT_SCRIPT` (POSIX `sh` + `awk`, version `SCRIPT_VERSION`) checks CPU (1 s sample), memory, swap, load per core and `df` usage, keeps per-rule counters/cooldown in `~/.nanotunnel/alerts/alert-state/`, and posts to Slack / Telegram / a generic webhook with `curl` (URL and body via `-K -` on stdin, so tokens don't show in `ps`) or `wget`. `validate()` + `render_config()` build `alert.conf` (shell-quoted). `alerts_install()` writes the files by SFTP (`put_private`: refuses symlinks, creates with O_EXCL and the final mode) then one exec that replaces the alerts crontab line (`cron_line()`, marker `CRON_MARKER` = `# nanotunnel-alert`; `CRON_MARKER_RE` also matches the legacy `# ops-alert`) and migrates a legacy `~/.ops` install (`MIGRATE_LEGACY`). `alerts_uninstall()`, `alerts_status()` (one exec each; both understand the legacy install, which status reports as outdated) and `alerts_test()` (runs the script from stdin with the config inlined; writes nothing). |
 | `nthome.rs` | "nanoTunnel home" (`~/.nanotunnel`). Pinned downloads (`Asset`: URL, SHA-256, size): oh-my-posh `POSH_VERSION` v33.4.1 (`posh-linux-amd64/arm64/arm`, ~14 MB each) and oh-my-zsh `OMZ_COMMIT` (codeload tarball, ~3.5 MB). `fetch()` downloads into the **client's** cache dir with reqwest + rustls (bundled webpki roots, no OpenSSL) and verifies size + hash. Embeds the five themes, the shell files from `assets/nthome/` and the nt-keeper binaries (`include_bytes!` of `build.rs` output). `status()` = one exec (`STATUS_SCRIPT`: `uname -sm`, manifest, which parts exist, `du -sk`, keeper sessions). `install(components ["keeper","shell"], config?)` compares the manifest's component versions and uploads only what changed (oh-my-posh gzipped, ~9 MB total), then one exec unpacks/verifies (`finish_script`) and the manifest is written last. Transport `Remote::Sftp` (temp name `*.nt-part` + rename) or `Remote::Exec` for servers without SFTP (data on stdin into `cat`, small files as one `sh -s` heredoc batch); detecting no-SFTP takes ~10 s (russh-sftp init timeout). `configure()` rewrites `shell/config` only. `remove()` = two execs (`list` keeper sessions; then `remove_script`: kill them, drop the alerts cron line with either marker using the safe crontab read, `rm -rf ~/.nanotunnel`, delete our files from a legacy `~/.ops` and `rmdir` it if empty). `styled_shell_command()` = PTY command for a styled tab without persistence. |
 
@@ -341,7 +345,7 @@ of the first attach. Tests: `dev/run.sh cargo test -p nt-keeper` (8).
 | `main.rs` | Desktop entry point; hides the console window on Windows release builds. |
 | `lib.rs` | `run()` builds the Tauri app: dialog and notification plugins, `AppState` (a `Registry` behind a mutex: sessions by server id, terminal inputs by id, monitors by server id, tunnels by id), the host-key prompt bridge (`UiHostKeyPrompt`), a window-event hook that emits `window-hidden` on resize/focus changes, and the command list. Also holds the connect, terminal, monitor and tunnel commands. |
 | `servers.rs` | `ServerProfile` (id, name, host, port, user, keyPath, group, useAgent, jumpVia, tunnels, styledShell) and load/save of `servers.json` (write to temp + rename). |
-| `secrets.rs` | Keychain access via the `keyring` crate, service name `com.ops.workstation`, account = server id. On Android/iOS the functions are stubs: `available()` is false, `set` errors. Calls run on a blocking thread. |
+| `secrets.rs` | Keychain access via the `keyring` crate, service name `com.nanotunnel.app`, account = server id (entries saved under the legacy service `com.ops.workstation` are carried over on first start). On Android/iOS the functions are stubs: `available()` is false, `set` errors. Calls run on a blocking thread. |
 | `files.rs` | File-manager commands (thin wrappers over `ssh-core::files`) and `ssh_config_import`. Progress is throttled to about 10 messages/s. |
 | `persist.rs` | `persist_list` / `persist_kill` over `ssh-core::persist`. `terminal_open` (lib.rs) takes an optional `persist` session name and `styled` flag. |
 | `nthome.rs` | `nthome_*` commands over `ssh-core::nthome`. `nthome_install` downloads into `<app data>/cache/nthome` and throttles `InstallProgress` to ~10 messages/s (every step change still goes through). Strips the "io: " prefix from errors. |
@@ -417,7 +421,7 @@ them (6 `sysinfo_`, 16 `docker_`, 9 `logs_`, 5 `cron_`, 6 `alerts_`).
 
 | File | What it does |
 |---|---|
-| `main.tsx` | Waits up to 1.5 s for the bundled "Ops Mono" font (xterm measures cell size once), then renders `<App/>`. |
+| `main.tsx` | Waits up to 1.5 s for the bundled "nanoTunnel Mono" font (xterm measures cell size once), then renders `<App/>`. |
 | `App.tsx` | Whole-window layout. Sidebar: server list with live CPU/memory mini-bars, Add button, an icon-only Import button and a bell button that opens the global alert settings. Toolbar: Terminal / Dashboard / System / Docker / Logs / Cron / Files / Tunnels / Alerts view tabs, Edit, Remove, Connect/Disconnect. Below 1500 px window width only the active tab shows its label (the others are icon + tooltip; at ≤ 700 px all labels are hidden). Only the selected view is mounted (except terminals), so leaving a view stops its auto-refresh and follow streams. Starts the in-app alert engine once and renders `AlertToasts`. `startConnect()` holds the connect decision logic (jump server first if needed → agent → saved secret → ask). Keeps every connected server's terminal tabs mounted so switching servers never kills a shell. Narrow screens (≤ 700 px, i.e. phones) show either the list or one server. Listens to `visibilitychange` and `window-hidden` to pause monitoring. |
 | `store.ts` | zustand store: `servers`, `live[serverId]` (connection state, error, tier, latest metrics, disks, 90-point history arrays for charts), `selected`, `view`, `windowHidden`. `desiredMode()` is the **single place** that decides poll mode (it asks `alertsKeepAwake()` from the alert engine while the window is hidden). `connect()` connects, optionally saves the secret, then starts the monitor. `disconnect()` first disconnects every connected server routed through this one (`jumpVia`). `fail()` marks a server as errored. `syncModes()` pushes mode changes to Rust. |
 | `api.ts` | One typed wrapper per Tauri command, plus the TS mirror of the Rust types (`ServerProfile` incl. `styledShell`, `Auth`, `Metrics`, `MonitorEvent`, `TunnelSpec`, `NtHomeStatus`, `ShellConfig`, `InstallProgress`, ...). `authFor()` picks key-file or password auth from a profile. |
@@ -483,7 +487,7 @@ Disconnecting a jump server (in the UI) first disconnects every connected server
 routed through it. Each server in a chain gets its own host-key check, its own
 credentials and its own monitor.
 
-Secrets: one keychain entry per server (service `com.ops.workstation`, account
+Secrets: one keychain entry per server (service `com.nanotunnel.app`, account
 = server UUID). It holds the password, or the key passphrase when the profile
 uses a key file. Removing a server deletes its keychain entry.
 
@@ -559,7 +563,7 @@ sample failures, or a closed connection, end the monitor with an `Error` event.
 FileManager → Tauri dialog (save / open picker) → local path
  download: files_download(serverId, remote, local, Channel<Progress>)
            → refuses anything but a regular file (a link to /dev/zero, a FIFO)
-           → ssh-core download: SFTP read 256 KiB chunks → "<local name>.ops-part"
+           → ssh-core download: SFTP read 256 KiB chunks → "<local name>.nanotunnel-part"
              (created fresh, never through a symlink; removed on error)
              → rename to final name when complete
  upload:   files_upload(serverId, local, remoteDir, Channel<Progress>)
@@ -569,7 +573,7 @@ FileManager → Tauri dialog (save / open picker) → local path
  edit:     files_read_text (regular file, ≤ 2 MiB, UTF-8) → {content, realPath}
            → editor → files_write_text(…, realPath): refused if the path now
              resolves elsewhere (e.g. swapped for a symlink while editing)
-           → write "<file>.ops-<random>.tmp" (O_EXCL, mode 0600), copy permissions
+           → write "<file>.nanotunnel-<random>.tmp" (O_EXCL, mode 0600), copy permissions
              via the open handle, posix-rename over original
              (falls back to in-place rewrite if owner/group would change, the folder
               isn't writable, or posix-rename is unsupported; in place = open without
@@ -670,7 +674,7 @@ On server (opt-in; WRITES TO THE SERVER)
 ```
 
 * Nothing is installed unless you press Install. Switching a server's mode
-  away from On server/Both, or removing the server from Ops, asks whether to
+  away from On server/Both, or removing the server from nanoTunnel, asks whether to
   uninstall it from the server too (if not connected, removal warns that the
   cron job and alert.conf stay behind). Uninstall uses the same safe crontab read.
 * "Send test" runs the script once from stdin with the config inlined; it
@@ -698,8 +702,9 @@ CronView change (add / edit / duplicate / pause / delete)
     5. re-read and return the new crontab
 ```
 
-Ops keeps its metadata in the crontab itself: `# ops-name: <name>` above a job
-names it; a paused job is commented out as `#ops-paused# <job line>`. The check
+nanoTunnel keeps its metadata in the crontab itself: `# nanotunnel-name: <name>` above a job
+names it; a paused job is commented out as `#nanotunnel-paused# <job line>` (the legacy
+`# ops-name:` / `#ops-paused#` markers of older versions are still parsed). The check
 in step 1 and the write in step 4 are separate commands, so an edit made on the
 server in between (seconds) would still be overwritten; the backup covers that.
 
@@ -780,23 +785,39 @@ Remove ("Remove nanoTunnel from this server", after ask())
 ## Where user data is stored
 
 The app data directory is Tauri's `app_data_dir()` for identifier
-`com.ops.workstation`:
+`com.nanotunnel.app`:
 
 | Platform | App data directory |
 |---|---|
-| Linux | `~/.local/share/com.ops.workstation/` |
-| macOS | `~/Library/Application Support/com.ops.workstation/` |
-| Windows | `%APPDATA%\com.ops.workstation\` |
+| Linux | `~/.local/share/com.nanotunnel.app/` |
+| macOS | `~/Library/Application Support/com.nanotunnel.app/` |
+| Windows | `%APPDATA%\com.nanotunnel.app\` |
 | Android | The app's private internal storage |
-| GUI test container (`dev/gui.sh`) | `.cache/gui-home/.local/share/com.ops.workstation/` in the repo |
-| docker-compose container | `/home/app/.local/share/com.ops.workstation/` in volume `ops-data` |
+| GUI test container (`dev/gui.sh`) | `.cache/gui-home/.local/share/com.nanotunnel.app/` in the repo |
+| docker-compose container | `/home/app/.local/share/com.nanotunnel.app/` in volume `nanotunnel-data` |
+
+Migration from the old identifier: builds before the rename used `com.ops.workstation`.
+On first start (`src-tauri/src/migrate.rs`, run after `Builder::build()` and before
+`App::run`, because the webview creates the new folders during setup) the desktop app
+moves each legacy folder (`app_data_dir`, `app_local_data_dir`, `app_config_dir`;
+sibling `com.ops.workstation`) to the new name if the new one is missing or empty:
+rename, else copy to `<new>.migrating` and rename (the old folder is never deleted
+on a failed copy). The keychain moves lazily: `secret_get` falls back to the legacy
+service `com.ops.workstation`, re-saves under the new one and deletes the old entry.
+localStorage keys `ops.*` move lazily to `nanotunnel.*` (`src/storage.ts`
+`getItemMigrated`). On macOS, WKWebView keys localStorage by bundle id, so theme,
+zoom and log filters reset once.
+Android has no migration: the new app id `com.nanotunnel.app` installs as a separate
+app (servers must be added again; uninstall the old build). The docker-compose volume
+was renamed from `ops-data` to `nanotunnel-data`; copy the old volume's contents
+over if you want to keep data from an older compose setup.
 
 | What | Where | Contents |
 |---|---|---|
 | `servers.json` | app data dir | Profiles: id, name, host, port, user, key file **path**, group, useAgent, jumpVia (id of another profile), saved tunnel specs, styledShell (new tabs use the styled shell). No secrets. |
 | `cache/nthome/` | app data dir | Verified downloads of oh-my-posh (per architecture, ~14 MB each) and the oh-my-zsh tarball, reused for every server. Safe to delete (downloaded again when needed). |
 | `known_hosts` | app data dir | Trusted host keys, OpenSSH format. Separate from `~/.ssh/known_hosts`, which is never modified. |
-| Passwords / key passphrases | OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service) | Only if "Remember" was ticked. Service `com.ops.workstation`, account = server id. Desktop only. |
+| Passwords / key passphrases | OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service) | Only if "Remember" was ticked. Service `com.nanotunnel.app`, account = server id. Desktop only. |
 | `alerts.json` | app data dir, mode 0600 on Unix | Alert settings: global default mode, **channel secrets (Slack webhook URL, Telegram bot token/chat id, webhook URL) in plain text**, default rules, cooldown; per-server mode/rules/interval and the hash of the last installed config; the newest 300 history events. Written to temp + rename. |
 | Extra log paths | webview `localStorage` | Paths you added in the Logs view, per server. |
 
@@ -813,7 +834,7 @@ nanoTunnel from this server" (terminal tab bar → Look) deletes all of it:
 | `alerts/alert.sh` (0700) | Alerts "Install"/"Update" | The alert script. Removed by Uninstall. |
 | `alerts/alert.conf` (0600) | Alerts "Install"/"Update" | Thresholds, server name, cooldown **and the channel URLs/tokens**. Removed by Uninstall. |
 | `alerts/alert-state/` (0700) | Alerts install / each cron run | Per-rule counters, `last-run`, `events.log` (trimmed to 200 lines when it passes 300). Removed by Uninstall. |
-| User crontab | Cron view saves; alert install/uninstall; removal | Your jobs (plus `# ops-name:` / `#ops-paused#` markers) and one `# nanotunnel-alert` line while alerts are installed. |
+| User crontab | Cron view saves; alert install/uninstall; removal | Your jobs (plus `# nanotunnel-name:` / `#nanotunnel-paused#` markers; legacy `# ops-name:` / `#ops-paused#` still parsed) and one `# nanotunnel-alert` line while alerts are installed. |
 | Legacy `~/.ops/` | Older versions (`alert.sh`, `alert.conf`, `alert-state/`, `crontab.bak.*`, cron marker `# ops-alert`) | Still recognised. An alert reinstall/uninstall migrates it (backups moved to `cron-backups/`, the rest deleted, folder removed if empty); "Remove nanoTunnel" deletes it too. |
 
 Never stored by the app:
@@ -839,7 +860,7 @@ Never stored by the app:
 | Change the log viewer | `crates/ssh-core/src/logs.rs` (`FOLLOW_INTERVAL`, `TAIL_CAP`, `MAX_LINES`, `DOWNLOAD_CAP`, `/var/log` grouping in `classify()`, `journal_command()`) → `src-tauri/src/logs.rs` → `src/features/logs/`. |
 | Change cron parsing/editing | `crates/ssh-core/src/cron.rs` (`parse_schedule`, `describe`, `apply_change`, `KEEP_BACKUPS`, `RUN_TIMEOUT_SECS`, markers) → `src-tauri/src/cron.rs` → `src/features/cron/`. Keep the `# nanotunnel-alert` / legacy `# ops-alert` preservation (unit tests cover it). |
 | Change in-app alert rules / defaults | Evaluation: `src/features/alerts/engine.ts`; rule list, labels and default thresholds: `RULE_META` and defaults in `src/features/alerts/api.ts`; what keeps polling while minimized: `alertsKeepAwake()` (engine.ts) + `desiredMode()` (store.ts). Settings file: `src-tauri/src/alerts.rs` (`Global::default()`, `HISTORY_MAX`). |
-| Change the on-server alert script | `ALERT_SCRIPT` in `crates/ssh-core/src/alerts.rs`; **bump `SCRIPT_VERSION` and `OPS_ALERT_VERSION`** so the UI offers "Update". Config keys: `render_config()`; crontab line: `cron_line()` (markers `CRON_MARKER`, `LEGACY_CRON_MARKER`, `CRON_MARKER_RE`); legacy migration: `MIGRATE_LEGACY`; allowed intervals: `validate()`. |
+| Change the on-server alert script | `ALERT_SCRIPT` in `crates/ssh-core/src/alerts.rs`; **bump `SCRIPT_VERSION` and `NT_ALERT_VERSION`** (installed scripts are detected via `alert.sh --version`, so older `OPS_*`-era v2 scripts still show as outdated) so the UI offers "Update". Config keys: `render_config()`; crontab line: `cron_line()` (markers `CRON_MARKER`, `LEGACY_CRON_MARKER`, `CRON_MARKER_RE`); legacy migration: `MIGRATE_LEGACY`; allowed intervals: `validate()`. |
 | Change what goes into ~/.nanotunnel | `crates/ssh-core/src/nthome.rs` (layout `SUBDIRS`, `shell_files()`, `STATUS_SCRIPT`, `finish_script`, `remove_script`; bump `HOME_VERSION` for a layout change) → `src-tauri/src/nthome.rs` → `src/components/ServerHome.tsx`. Anything new on a server must live under `~/.nanotunnel` so removal takes it. |
 | Update oh-my-posh / oh-my-zsh / themes | `POSH_VERSION`, `POSH_*` and `OMZ_COMMIT`, `OMZ` in `nthome.rs` (URL, SHA-256 from the release's `checksums.txt` or of the codeload tarball, exact size); themes in `crates/ssh-core/assets/nthome/themes/` + `THEMES`. The manifest version change makes the UI offer "Update". |
 | Change the styled shell startup | `crates/ssh-core/assets/nthome/shell/` (`start.sh`, `zsh/*`, `bash/bashrc`); their hash is the `shell` component version, so servers get "Update". Test with `nthome_probe`. |

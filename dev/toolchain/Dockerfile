@@ -1,4 +1,4 @@
-# Complete build/test toolchain for Ops. Nothing needs to be installed on the host.
+# Complete build/test toolchain for nanoTunnel. Nothing needs to be installed on the host.
 FROM ubuntu:24.04
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       build-essential pkg-config curl wget file ca-certificates xz-utils git \

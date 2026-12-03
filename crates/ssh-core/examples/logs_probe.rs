@@ -25,7 +25,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         connect_timeout_secs: 10,
         keepalive_secs: 45,
     };
-    let s = SshSession::connect(&opts, std::env::temp_dir().join("ops-logs-kh"), Arc::new(AcceptNew)).await?;
+    let s = SshSession::connect(&opts, std::env::temp_dir().join("nanotunnel-logs-kh"), Arc::new(AcceptNew)).await?;
 
     let d = s.logs_discover().await?;
     println!("discovered {} sources, journal={}, denied={:?}", d.sources.len(), d.journal, d.denied);
@@ -36,7 +36,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A test log in the home directory.
     let (_, home) = s.exec_capture("echo $HOME").await?;
     let home = String::from_utf8_lossy(&home).trim().to_string();
-    let path = format!("{home}/ops-logs-test-{}.log", std::process::id());
+    let path = format!("{home}/nanotunnel-logs-test-{}.log", std::process::id());
     s.exec_capture(&format!("seq 1 100000 | sed 's/^/line /' > {path}")).await?;
 
     let t = s.log_tail(&path, 200).await?;
@@ -79,7 +79,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     check!(lines.contains(&"after-truncate".into()) && lines.contains(&"rotated-new".into()), "reads after truncate and rotation");
     check!(matches!(got.last(), Some(FollowEvent::Ended)), "ended after stop");
 
-    let dl = std::env::temp_dir().join("ops-logs-dl.txt");
+    let dl = std::env::temp_dir().join("nanotunnel-logs-dl.txt");
     let r = s.log_download(&format!("{path}.1"), &dl).await?;
     check!(r.bytes > 0 && !r.truncated, "download {} bytes", r.bytes);
 

@@ -1,4 +1,4 @@
-package com.ops.workstation
+package com.nanotunnel.app
 
 import android.os.Bundle
 import androidx.activity.enableEdgeToEdge

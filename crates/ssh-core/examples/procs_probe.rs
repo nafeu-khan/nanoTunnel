@@ -63,14 +63,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         connect_timeout_secs: 10,
         keepalive_secs: 45,
     };
-    let kh = std::env::temp_dir().join("ops-probe-known_hosts");
+    let kh = std::env::temp_dir().join("nanotunnel-probe-known_hosts");
     let session = SshSession::connect(&opts, kh.clone(), Arc::new(AcceptNew)).await?;
     let meter = SshSession::connect(&opts, kh, Arc::new(AcceptNew)).await?;
     println!("connected: {}", session.label());
 
     // `--burn`: run a 1-core busy loop (self-terminating after 9 s) during the samples.
     if a.iter().any(|x| x == "--burn") {
-        let m = SshSession::connect(&opts, std::env::temp_dir().join("ops-probe-known_hosts"), Arc::new(AcceptNew)).await?;
+        let m = SshSession::connect(&opts, std::env::temp_dir().join("nanotunnel-probe-known_hosts"), Arc::new(AcceptNew)).await?;
         tokio::spawn(async move { m.exec_capture("timeout 9 sh -c \"while :; do :; done\"").await });
         tokio::time::sleep(Duration::from_millis(300)).await;
     }

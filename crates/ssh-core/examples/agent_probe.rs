@@ -18,7 +18,7 @@ async fn main() {
         connect_timeout_secs: 10,
         keepalive_secs: 45,
     };
-    match SshSession::connect(&opts, std::env::temp_dir().join("ops-agent-kh"), Arc::new(AcceptNew)).await {
+    match SshSession::connect(&opts, std::env::temp_dir().join("nanotunnel-agent-kh"), Arc::new(AcceptNew)).await {
         Ok(s) => {
             let (_, out) = s.exec_capture("whoami").await.unwrap();
             println!("LOGGED-IN as {}", String::from_utf8_lossy(&out).trim());

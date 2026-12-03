@@ -1,5 +1,5 @@
 # Android build toolchain (on top of the desktop toolchain). Building only: no emulator.
-FROM ops-toolchain
+FROM nanotunnel-toolchain
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       openjdk-17-jdk-headless unzip \
  && rm -rf /var/lib/apt/lists/*

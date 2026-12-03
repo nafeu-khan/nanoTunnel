@@ -1,31 +1,58 @@
 //! Saved passwords / key passphrases, kept in the operating system's own
 //! credential store, never in the app's files.
 
-const SERVICE: &str = "com.ops.workstation";
+const SERVICE: &str = "com.nanotunnel.app";
+/// Service name used before the rename (the old bundle id). Entries found there
+/// are moved to [`SERVICE`] on first read; delete removes both.
+#[cfg_attr(mobile, allow(dead_code))]
+const LEGACY_SERVICE: &str = "com.ops.workstation";
 
 #[cfg(not(mobile))]
 mod imp {
-    use super::SERVICE;
+    use super::{LEGACY_SERVICE, SERVICE};
     use keyring::Entry;
 
     pub fn available() -> bool {
         Entry::store_status().is_ok()
     }
-    pub fn get(id: &str) -> Result<Option<String>, String> {
-        match Entry::new(SERVICE, id).and_then(|e| e.get_password()) {
+    fn get_in(service: &str, id: &str) -> Result<Option<String>, String> {
+        match Entry::new(service, id).and_then(|e| e.get_password()) {
             Ok(s) => Ok(Some(s)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(e.to_string()),
         }
     }
+    fn delete_in(service: &str, id: &str) -> Result<(), String> {
+        match Entry::new(service, id).and_then(|e| e.delete_credential()) {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    pub fn get(id: &str) -> Result<Option<String>, String> {
+        if let Some(s) = get_in(SERVICE, id)? {
+            return Ok(Some(s));
+        }
+        // Saved by a version from before the rename: move it under the new service name.
+        let Ok(Some(s)) = get_in(LEGACY_SERVICE, id) else { return Ok(None) };
+        match set(id, &s) {
+            Ok(()) => {
+                if let Err(e) = delete_in(LEGACY_SERVICE, id) {
+                    tracing::warn!("keychain: migrated secret {id}, but removing the old entry failed: {e}");
+                } else {
+                    tracing::info!("keychain: migrated secret {id} from {LEGACY_SERVICE} to {SERVICE}");
+                }
+            }
+            Err(e) => tracing::warn!("keychain: could not migrate secret {id} from {LEGACY_SERVICE}: {e}"),
+        }
+        Ok(Some(s))
+    }
     pub fn set(id: &str, secret: &str) -> Result<(), String> {
         Entry::new(SERVICE, id).and_then(|e| e.set_password(secret)).map_err(|e| e.to_string())
     }
     pub fn delete(id: &str) -> Result<(), String> {
-        match Entry::new(SERVICE, id).and_then(|e| e.delete_credential()) {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e.to_string()),
-        }
+        let legacy = delete_in(LEGACY_SERVICE, id);
+        delete_in(SERVICE, id)?;
+        legacy
     }
 }
 

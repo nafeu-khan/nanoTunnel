@@ -73,7 +73,7 @@ async fn main() -> R<()> {
         keepalive_secs: 45,
     };
     let name = a.get(5).cloned().unwrap_or_else(|| "nt-probe".into());
-    let kh = std::env::temp_dir().join("ops-probe-known_hosts");
+    let kh = std::env::temp_dir().join("nanotunnel-probe-known_hosts");
     let connect = || SshSession::connect(&opts, kh.clone(), Arc::new(AcceptNew));
 
     let s1 = connect().await?;

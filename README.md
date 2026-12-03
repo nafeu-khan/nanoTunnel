@@ -38,7 +38,7 @@ Measured against OpenSSH 9 in Docker (`dev/sshd`):
 * `sftp-server` wakeups per 30 s: dashboard visible ≈ 100, background ≈ 12, minimized **0**.
 
 Reproduce: `dev/sshd/run.sh`, then
-`OPS_NET=host dev/run.sh cargo run -p ssh-core --example probe -- 127.0.0.1 2222 dev dev 120` (see [docs/RUNBOOK.md](docs/RUNBOOK.md) for all probes).
+`NT_NET=host dev/run.sh cargo run -p ssh-core --example probe -- 127.0.0.1 2222 dev dev 120` (see [docs/RUNBOOK.md](docs/RUNBOOK.md) for all probes).
 
 ## Run in Docker (nothing installed on the host)
 
@@ -51,7 +51,7 @@ ssh -L 6080:localhost:6080 user@this-server  # from your laptop
 # open http://localhost:6080
 ```
 
-* Saved servers and `known_hosts` live in the `ops-data` volume.
+* Saved servers and `known_hosts` live in the `nanotunnel-data` volume.
 * Optional: `VNC_PASSWORD=secret docker compose up -d` adds a VNC password.
 * Try it safely: `docker compose --profile test up -d`, then add host `sshd-test`, port 22, user/password `dev`.
 * Limits: 1 CPU, 1 GiB RAM (`docker-compose.yml`). Idle use is about 2% CPU and 170 MiB.
@@ -76,13 +76,15 @@ dev/sshd/run.sh                                                 # test SSH serve
 Android APK (Android 7.0+, arm64/armv7/x86/x86_64):
 
 ```bash
-docker build -t ops-android dev/android                              # once (SDK + NDK)
-OPS_IMAGE=ops-android dev/run.sh npm run tauri android build -- --apk
-dev/sign-apk.sh                                                      # -> target/Ops_android_universal.apk
+docker build -t nanotunnel-android dev/android                              # once (SDK + NDK)
+NT_IMAGE=nanotunnel-android dev/run.sh npm run tauri android build -- --apk
+dev/sign-apk.sh                                                             # -> target/nanoTunnel_android_universal.apk
 ```
 
 `dev/sign-apk.sh` creates `.cache/android-release.jks` on first run. **Back it up**: Android
 only accepts updates signed with the same key, so losing it means users must reinstall.
+The Android app id is `com.nanotunnel.app` (older builds used `com.ops.workstation`): it installs
+as a new app next to an old build, which can then be uninstalled; saved servers do not carry over on Android.
 
 Windows and macOS installers cannot be built on Linux: push a `v*` tag and
 `.github/workflows/release.yml` builds every platform and attaches the files to a draft release.
@@ -101,8 +103,8 @@ Windows and macOS installers cannot be built on Linux: push a `v*` tag and
   one `# nanotunnel-alert` crontab line), and the opt-in persistent sessions (`nt-keeper`) and styled shell
   (oh-my-zsh + oh-my-posh, downloaded by the app, SHA-256 checked, then uploaded; the server needs no internet).
   Your own dotfiles are never modified. "Remove nanoTunnel from this server" (terminal tab bar → Look) ends the
-  keeper sessions, removes the alert cron line and deletes `~/.nanotunnel`. Older installs (`~/.ops`, `# ops-alert`)
-  are still recognised and migrated. Alert channel secrets are also kept locally in `alerts.json` (mode 0600), not the keychain.
+  keeper sessions, removes the alert cron line and deletes `~/.nanotunnel`. Legacy installs from before the rename
+  (`~/.ops`, `# ops-alert`) are still recognised and migrated. Alert channel secrets are also kept locally in `alerts.json` (mode 0600), not the keychain.
 
 ## Roadmap
 

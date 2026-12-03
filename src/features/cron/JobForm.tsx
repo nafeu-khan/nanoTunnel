@@ -96,7 +96,7 @@ export function JobForm({
       <form className="modal form cr-modal" onSubmit={submit}>
         <h2><I n="clock" /> {job ? "Edit cron job" : "New cron job"} <span className="muted">· runs as {user}</span></h2>
 
-        <label>Name <span className="muted">(optional, stored as a “# ops-name:” comment)</span>
+        <label>Name <span className="muted">(optional, stored as a “# nanotunnel-name:” comment)</span>
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Nightly backup" maxLength={120} />
         </label>
 

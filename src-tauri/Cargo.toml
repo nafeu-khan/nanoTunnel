@@ -1,11 +1,11 @@
 [package]
-name = "ops-desktop"
+name = "nanotunnel-desktop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "ops_desktop_lib"
+name = "nanotunnel_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
