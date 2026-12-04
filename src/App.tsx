@@ -1,9 +1,10 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
-import { api, authFor, errorText, ServerProfile } from "./api";
+import { api, authFor, endpointLabel, errorText, isTermOnly, protocolOf, ServerProfile } from "./api";
 import { Dashboard, level } from "./components/Dashboard";
 import { I } from "./icons";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { UpdateNotice } from "./updater";
 import { usePrefs } from "./settings";
 import { ConnectDialog, HostKeyDialog, ImportDialog, ServerForm } from "./components/Dialogs";
 import { FileManager } from "./components/FileManager";
@@ -19,9 +20,20 @@ import { DockerView } from "./features/docker/DockerView";
 import { LogsView } from "./features/logs/LogsView";
 import { SystemView } from "./features/sysinfo/SystemView";
 import { ask } from "./ask";
+import { isFtp } from "./ftpApi";
+import { ReconnectBanner } from "./components/ReconnectBanner";
+import { startReconnector } from "./reconnect";
+import { promptText, showMessage } from "./promptText";
+import { ImportExportMenu } from "./components/ServerImportExport";
+import { CommandPalette, registerPaletteItems } from "./components/CommandPalette";
+import { registerSnippetPalette, RunOnServersHost, SnippetsButton, useRunDialog } from "./features/snippets";
+import { AiPanel, AskAiButton, registerAiPalette } from "./features/ai";
+
+/** Shell tabs per server; see TerminalTabs. */
+const MAX_TABS = 8;
 
 function StatusDot({ live }: { live?: Live }) {
-  return <span className={`dot ${live?.state ?? "disconnected"}`} />;
+  return <span className={`dot ${live?.rawDown ? "error" : live?.state ?? "disconnected"}`} />;
 }
 
 /** Terminal tabs for one connected server. Tabs stay mounted while hidden. */
@@ -31,21 +43,42 @@ function TerminalTabs({ serverId, visible }: { serverId: string; visible: boolea
   // `persist`: the tab runs inside that kept session (nt-keeper, tmux or screen) on the server.
   // `styled` is fixed per tab when it opens; changing the look restarts plain tabs (restyle).
   // `label` stays the same when a tab is restarted with a new look (its key `n` changes).
-  type Tab = { n: number; label: number; persist?: string; styled?: boolean };
+  // `name`: the user's own tab name (double-click / right-click); kept through restyle and
+  // reconnects like `label`. For persistent tabs it is only the tab's label, not the session's.
+  type Tab = { n: number; label: number; persist?: string; styled?: boolean; name?: string };
   const [tabs, setTabs] = useState<Tab[]>(() => [{ n: 1, label: 1, styled: server?.styledShell }]);
   const [active, setActive] = useState(1);
   const counter = useRef(1);
-  const add = (persist?: string) => {
+  // OpenSSH allows 10 channels per connection (MaxSessions) and the monitor and open
+  // views use some too, so shells stop at MAX_TABS instead of failing at random.
+  // Telnet / serial tabs are separate sockets/ports: no SSH session limit, no persistence.
+  const termOnly = isTermOnly(server);
+  const atCap = !termOnly && tabs.length >= MAX_TABS;
+  const add = (persist?: string, have = tabs.length) => {
+    if (!termOnly && have >= MAX_TABS) return false;
     const n = ++counter.current;
     setTabs((ts) => [...ts, { n, label: n, persist, styled: server?.styledShell }]);
     setActive(n);
+    return true;
   };
+  // "New terminal tab" in the command palette, for the selected server only.
+  const addRef = useRef(add);
+  addRef.current = add;
+  const atCapRef = useRef(atCap);
+  atCapRef.current = atCap;
+  useEffect(() => registerPaletteItems(`terminal-tabs:${serverId}`, () =>
+    useStore.getState().selected !== serverId ? [] : [{
+      id: "new-tab", group: "Actions", label: "New terminal tab", icon: "terminal", keywords: "shell",
+      hint: atCapRef.current ? `limit of ${MAX_TABS} reached` : undefined,
+      run: () => (useStore.getState().setView("terminal"), addRef.current()),
+    }]), [serverId]);
   /** Reattach: switch to the tab if that session is already open here, else open one. */
   const attach = (names: string[]) => {
+    let have = tabs.length;
     for (const name of names) {
       const open = tabs.find((t) => t.persist === name);
       if (open) setActive(open.n);
-      else add(name);
+      else if (add(name, have)) have++;
     }
   };
   const close = (t: number) => {
@@ -76,7 +109,44 @@ function TerminalTabs({ serverId, visible }: { serverId: string; visible: boolea
     for (const t of plain) renum.set(t.n, ++counter.current);
     setTabs((ts) => ts.map((t) => (renum.has(t.n) ? { ...t, n: renum.get(t.n)!, styled } : t)));
     setActive((a) => renum.get(a) ?? a);
+    setRenaming(null);
   };
+  // Tab names: inline (double-click) or from the right-click menu. Empty = default label.
+  const [renaming, setRenaming] = useState<number | null>(null);
+  const [tabMenu, setTabMenu] = useState<{ n: number; x: number; y: number } | null>(null);
+  const defaultLabel = (t: Tab) => t.persist ?? `shell ${t.label}`;
+  const tabLabel = (t: Tab) => t.name ?? defaultLabel(t);
+  const setName = (n: number, v: string) => {
+    const name = v.trim().slice(0, 64) || undefined;
+    setTabs((ts) => ts.map((t) => (t.n === n ? { ...t, name } : t)));
+  };
+  const renameViaPrompt = async (n: number) => {
+    const t = tabs.find((x) => x.n === n);
+    if (!t) return;
+    const v = await promptText(
+      t.persist ? `Tab name (only this tab's label; to rename the session "${t.persist}" itself, use Sessions). Leave empty for the default.`
+        : "Tab name. Leave empty for the default.",
+      { title: "Rename tab", value: tabLabel(t), placeholder: defaultLabel(t), ok: "Rename" },
+    );
+    if (v !== null) setName(n, v);
+  };
+  useEffect(() => {
+    if (!tabMenu) return;
+    const off = () => setTabMenu(null);
+    const key = (e: KeyboardEvent) => e.key === "Escape" && off();
+    document.addEventListener("mousedown", off);
+    window.addEventListener("keydown", key);
+    window.addEventListener("blur", off);
+    return () => {
+      document.removeEventListener("mousedown", off);
+      window.removeEventListener("keydown", key);
+      window.removeEventListener("blur", off);
+    };
+  }, [tabMenu]);
+  const tabTitle = (t: Tab) => t.persist
+    ? `${tabLabel(t)}\nPersistent session "${t.persist}" on the server: keeps running after you close this tab, disconnect or quit.\n` +
+      "Double-click or right-click to rename this tab (label only; rename the session itself under Sessions)."
+    : `${tabLabel(t)}\nDouble-click or right-click to rename this tab.`;
   return (
     <div className="term-tabs" style={{ display: visible ? "flex" : "none" }}>
       <div className="tabbar">
@@ -84,26 +154,61 @@ function TerminalTabs({ serverId, visible }: { serverId: string; visible: boolea
         <div className="tab-strip" ref={strip} onWheel={(e) => {
           if (strip.current && Math.abs(e.deltaY) > Math.abs(e.deltaX)) strip.current.scrollLeft += e.deltaY;
         }}>
-        {tabs.map((t) => (
+        {tabs.map((t) => renaming === t.n ? (
+          // Not a <button> while editing: an input inside a button can't be clicked into.
+          <div key={t.n} data-active={t.n === active || undefined} className={`tab ${t.n === active ? "active" : ""} ${t.persist ? "persistent" : ""}`}>
+            <I n={t.persist ? "pin" : "terminal"} />
+            <input className="tab-rename" autoFocus defaultValue={tabLabel(t)} placeholder={defaultLabel(t)} maxLength={64}
+              spellCheck={false} aria-label="Tab name" onFocus={(e) => e.currentTarget.select()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+                else if (e.key === "Escape") (e.preventDefault(), (e.currentTarget.dataset.cancel = "1"), e.currentTarget.blur());
+              }}
+              onBlur={(e) => {
+                if (!e.currentTarget.dataset.cancel) setName(t.n, e.currentTarget.value);
+                setRenaming(null);
+              }} />
+          </div>
+        ) : (
           <button key={t.n} data-active={t.n === active || undefined} className={`tab ${t.n === active ? "active" : ""} ${t.persist ? "persistent" : ""}`} onClick={() => setActive(t.n)}
-            title={t.persist ? `Persistent session "${t.persist}" on the server: keeps running after you close this tab, disconnect or quit` : undefined}>
-            <I n={t.persist ? "pin" : "terminal"} /> <span className="tab-label">{t.persist ?? `shell ${t.label}`}</span>
+            onDoubleClick={() => (setActive(t.n), setRenaming(t.n))}
+            onContextMenu={(e) => (e.preventDefault(), setTabMenu({ n: t.n, x: e.clientX, y: e.clientY }))}
+            title={tabTitle(t)}>
+            <I n={t.persist ? "pin" : "terminal"} /> <span className="tab-label">{tabLabel(t)}</span>
             <span className="x" title={t.persist ? "Detach (keeps running on the server)" : "Close"}
+              onDoubleClick={(e) => e.stopPropagation()}
               onClick={(e) => (e.stopPropagation(), close(t.n))}><I n="close" /></span>
           </button>
         ))}
         </div>
+        {tabMenu && (
+          <div className="tab-menu" role="menu" style={{ left: tabMenu.x, top: tabMenu.y }} onMouseDown={(e) => e.stopPropagation()}>
+            <button role="menuitem" onClick={() => (setTabMenu(null), void renameViaPrompt(tabMenu.n))}>Rename tab…</button>
+            {tabs.find((t) => t.n === tabMenu.n)?.name !== undefined && (
+              <button role="menuitem" onClick={() => (setTabMenu(null), setName(tabMenu.n, ""))}>Reset name</button>
+            )}
+            <button role="menuitem" onClick={() => (setTabMenu(null), close(tabMenu.n))}>
+              {tabs.find((t) => t.n === tabMenu.n)?.persist ? "Detach tab" : "Close tab"}
+            </button>
+          </div>
+        )}
         <div className="tab-tools">
-        <button className="tab add" onClick={() => add()} title="New shell on the same connection"><I n="plus" /></button>
-        <PersistMenu serverId={serverId} openNames={openNames} onAttach={(name) => attach([name])} onSetup={() => setHome("sessions")} />
+        <button className="tab add" onClick={() => add()} disabled={atCap}
+          title={atCap ? `${MAX_TABS} shells is the limit per server: OpenSSH allows 10 sessions per connection (MaxSessions), shared with monitoring and the other views. Close a tab to open another.` : "New shell on the same connection"}><I n="plus" /></button>
+        {!termOnly && <>
+        <PersistMenu serverId={serverId} openNames={openNames} onAttach={(name) => attach([name])} onSetup={() => setHome("sessions")}
+          onRenamed={(from, to) => setTabs((ts) => ts.map((t) => (t.persist === from ? { ...t, persist: to } : t)))} />
         <button className="tab persist-btn" onClick={() => setHome("look")}
           title="Shell look and everything nanoTunnel keeps in ~/.nanotunnel on this server">
           <I n="brush" /> <span className="vl">Look</span>
         </button>
+        </>}
+        <SnippetsButton serverId={serverId} />
+        <AskAiButton serverId={serverId} />
         <TermZoom />
         </div>
       </div>
-      <PersistBanner serverId={serverId} openNames={openNames} onAttach={attach} />
+      {!termOnly && <PersistBanner serverId={serverId} openNames={openNames} onAttach={attach} />}
       {tabs.map((t) => (
         <TerminalView key={t.n} serverId={serverId} visible={visible && t.n === active} persist={t.persist} styled={t.styled} />
       ))}
@@ -151,6 +256,11 @@ export default function App() {
   const [settings, setSettings] = useState(false);
   // In-app alert rules run on the metrics already streamed; no extra server traffic.
   useEffect(() => startAlertEngine(), []);
+  // Auto-reconnect after a dropped connection (src/reconnect.ts).
+  useEffect(() => startReconnector(), []);
+  // Snippets and "Run on servers…" in the command palette (src/features/snippets).
+  useEffect(() => registerSnippetPalette(), []);
+  useEffect(() => registerAiPalette(), []);
   const [canRemember, setCanRemember] = useState(false);
 
   useEffect(() => {
@@ -174,7 +284,15 @@ export default function App() {
 
   const server = st.servers.find((s) => s.id === st.selected) ?? null;
   const live = server ? st.live[server.id] : undefined;
+  /** Telnet / serial: only the terminal, no dashboard or other views. */
+  const termOnly = isTermOnly(server);
+  /** FTP / FTPS: only the Files view. */
+  const filesOnly = isFtp(server);
   const connectedIds = Object.entries(st.live).filter(([, l]) => l.state === "connected").map(([id]) => id);
+  // Terminal tabs also stay mounted while a dropped connection is being re-established.
+  const shellIds = Object.entries(st.live)
+    .filter(([id, l]) => (l.state === "connected" || l.state === "reconnecting") && !isFtp(st.servers.find((x) => x.id === id)))
+    .map(([id]) => id);
 
   /** A server waiting for its jump server to finish connecting. */
   const afterJump = useRef<ServerProfile | null>(null);
@@ -195,6 +313,8 @@ export default function App() {
       afterJump.current = s; // continued by the effect below once the jump server is up
       return startConnect(jump);
     }
+    // Telnet / serial: no SSH login; the terminal opens the socket or port itself.
+    if (isTermOnly(s)) return void st.connect(s, { kind: "agent" });
     // Agent login needs nothing from the user; errors show on the server page.
     if (s.useAgent) return void st.connect(s, { kind: "agent" });
     const saved = canRemember ? await api.getSecret(s.id).catch(() => null) : null;
@@ -223,7 +343,7 @@ export default function App() {
     try {
       for (const s of list) await st.upsert(s);
     } catch (e) {
-      alert(errorText(e));
+      showMessage(errorText(e));
     }
   };
 
@@ -235,8 +355,9 @@ export default function App() {
         </div>
         <div className="side-actions">
           <button className="add-server" onClick={() => setEditing("new")}><I n="plus" /> Add server</button>
-          <button onClick={() => setImporting(true)} title="Import hosts from ~/.ssh/config"><I n="import" /></button>
+          <ImportExportMenu onSshConfig={() => setImporting(true)} />
           <button onClick={() => setAlertSettings(true)} title="Alert settings: channels, default mode, history"><I n="bell" /></button>
+          <button onClick={() => useRunDialog.getState().show()} title="Run on servers…: one command on several servers at once"><I n="bolt" /></button>
         </div>
         <ul className="servers">
           {st.servers.map((s) => {
@@ -249,7 +370,7 @@ export default function App() {
                 <span className="srv-ico"><I n="linux" /><StatusDot live={l} /></span>
                 <div className="meta">
                   <span className="name">{s.name}</span>
-                  <span className="host">{s.user}@{s.host}</span>
+                  <span className="host">{protocolOf(s) !== "ssh" && <span className="proto-badge">{protocolOf(s).toUpperCase()}</span>}{endpointLabel(s)}</span>
                   {on && (
                     <div className="minis">
                       <span>cpu</span><div className="mbar"><div className={level(cpu ?? 0)} style={{ width: `${cpu ?? 0}%` }} /></div><b>{cpu == null ? "–" : `${cpu.toFixed(0)}%`}</b>
@@ -261,7 +382,7 @@ export default function App() {
             );
           })}
         </ul>
-        <p className="foot"><I n="heart" /> agentless · local-first · {connectedIds.length}/{st.servers.length} online</p>
+        <p className="foot"><I n="heart" /> agentless · local-first · {connectedIds.filter((id) => !st.live[id]?.rawDown).length}/{st.servers.length} online</p>
       </aside>
 
       <main className="main">
@@ -280,9 +401,9 @@ export default function App() {
               {narrow && <button className="back" onClick={() => setShowList(true)} aria-label="Back to servers"><I n="back" /></button>}
               <div className="title">
                 <h2><StatusDot live={live} /> {server.name}</h2>
-                <span className="sub">{server.user}@{server.host}:{server.port}</span>
+                <span className="sub">{endpointLabel(server)}</span>
               </div>
-              {live?.state === "connected" && (
+              {live?.state === "connected" && !termOnly && !filesOnly && (
                 <nav className="views">
                   <button className={st.view === "terminal" ? "active" : ""} title="Terminal" onClick={() => st.setView("terminal")}><I n="terminal" /> <span className="vl">Terminal</span></button>
                   <button className={st.view === "dashboard" ? "active" : ""} title="Dashboard" onClick={() => st.setView("dashboard")}><I n="dashboard" /> <span className="vl">Dashboard</span></button>
@@ -311,25 +432,26 @@ export default function App() {
               </div>
             </header>
 
-            {live?.error && <div className="banner error">{live.error}</div>}
-            {live?.state !== "connected" && live?.state !== "connecting" && !live?.error && (
+            <ReconnectBanner serverId={server.id} />
+            {live?.error && live.state !== "reconnecting" && <div className="banner error">{live.error}</div>}
+            {live?.state !== "connected" && live?.state !== "connecting" && live?.state !== "reconnecting" && !live?.error && (
               <div className="empty"><I n="plug" /> Not connected.</div>
             )}
           </>
         )}
 
         {/* Keep every connected server's terminals mounted so switching servers never drops a shell. */}
-        {connectedIds.map((id) => (
-          <TerminalTabs key={id} serverId={id} visible={id === st.selected && st.view === "terminal"} />
+        {shellIds.map((id) => (
+          <TerminalTabs key={id} serverId={id} visible={id === st.selected && (st.view === "terminal" || isTermOnly(st.servers.find((x) => x.id === id)))} />
         ))}
-        {server && live?.state === "connected" && st.view === "dashboard" && <Dashboard live={live} serverId={server.id} />}
-        {server && live?.state === "connected" && st.view === "files" && <FileManager key={server.id} serverId={server.id} />}
-        {server && live?.state === "connected" && st.view === "tunnels" && <Tunnels key={server.id} server={server} />}
-        {server && live?.state === "connected" && st.view === "system" && <SystemView key={server.id} serverId={server.id} />}
-        {server && live?.state === "connected" && st.view === "docker" && <DockerView key={server.id} serverId={server.id} />}
-        {server && live?.state === "connected" && st.view === "logs" && <LogsView key={server.id} serverId={server.id} />}
-        {server && live?.state === "connected" && st.view === "cron" && <CronView key={server.id} serverId={server.id} />}
-        {server && live?.state === "connected" && st.view === "alerts" && <AlertsView key={server.id} server={server} />}
+        {server && !termOnly && !filesOnly && live?.state === "connected" && st.view === "dashboard" && <Dashboard live={live} serverId={server.id} />}
+        {server && !termOnly && live?.state === "connected" && (st.view === "files" || filesOnly) && <FileManager key={server.id} serverId={server.id} />}
+        {server && !termOnly && !filesOnly && live?.state === "connected" && st.view === "tunnels" && <Tunnels key={server.id} server={server} />}
+        {server && !termOnly && !filesOnly && live?.state === "connected" && st.view === "system" && <SystemView key={server.id} serverId={server.id} />}
+        {server && !termOnly && !filesOnly && live?.state === "connected" && st.view === "docker" && <DockerView key={server.id} serverId={server.id} />}
+        {server && !termOnly && !filesOnly && live?.state === "connected" && st.view === "logs" && <LogsView key={server.id} serverId={server.id} />}
+        {server && !termOnly && !filesOnly && live?.state === "connected" && st.view === "cron" && <CronView key={server.id} serverId={server.id} />}
+        {server && !termOnly && !filesOnly && live?.state === "connected" && st.view === "alerts" && <AlertsView key={server.id} server={server} />}
       </main>
 
       {editing && (
@@ -351,7 +473,11 @@ export default function App() {
       )}
       {importing && <ImportDialog existing={st.servers} onClose={() => setImporting(false)} onImport={importServers} />}
       <HostKeyDialog />
+      <CommandPalette onConnect={startConnect} onSettings={() => setSettings(true)} onAddServer={() => setEditing("new")} />
       <AlertToasts />
+      <AiPanel />
+      <RunOnServersHost />
+      <UpdateNotice />
       {alertSettings && <AlertsSettings onClose={() => setAlertSettings(false)} />}
       {settings && <SettingsDialog onClose={() => setSettings(false)} onAlertSettings={() => setAlertSettings(true)} />}
     </div>

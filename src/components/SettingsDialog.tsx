@@ -1,6 +1,9 @@
 import { useEffect } from "react";
 import { I } from "../icons";
 import { DEFAULT_PREFS, TERM_MAX, TERM_MIN, ThemePref, UI_SCALES, usePrefs } from "../settings";
+import { UpdatesSection } from "../updater";
+import { AiSettingsSection } from "../features/ai/AiPanel";
+import { KeysBackupSection } from "./BackupSection";
 
 const THEMES: [ThemePref, string, string][] = [
   ["dark", "Dark", "Neon on near-black"],
@@ -60,9 +63,24 @@ export function SettingsDialog({ onClose, onAlertSettings }: { onClose: () => vo
         </section>
 
         <section>
+          <h3>Connections</h3>
+          <label className="check">
+            <input type="checkbox" checked={p.autoReconnect} onChange={(e) => p.set({ autoReconnect: e.target.checked })} />
+            Reconnect automatically when a connection drops
+          </label>
+          <p className="sub">Retries after 2 s, 5 s, 10 s, 30 s, then every minute for about 10 minutes, with the saved password, key or agent. Paused while offline.</p>
+        </section>
+
+        <section>
           <h3>Alerts</h3>
           <button onClick={() => (onClose(), onAlertSettings())}><I n="bell" /> Alert channels &amp; defaults…</button>
         </section>
+
+        <KeysBackupSection onCloseSettings={onClose} />
+
+        <AiSettingsSection />
+
+        <UpdatesSection />
       </div>
     </div>
   );

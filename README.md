@@ -18,6 +18,7 @@ crates/nt-keeper      nanoTunnel's own session keeper (static musl binary placed
 src-tauri/            thin Tauri IPC layer (commands, host-key prompt, window events, alerts.json)
 src/                  React UI: server list, xterm.js terminals, dashboard; src/features/ = newer views
 dev/sshd/             throwaway OpenSSH containers for testing
+dev/ftpd/             throwaway vsftpd container (FTP, explicit and implicit FTPS) for testing
 dev/linux-build/      container with Tauri's Linux libraries (no sudo needed)
 ```
 
@@ -92,11 +93,19 @@ Windows and macOS installers cannot be built on Linux: push a `v*` tag and
 ## Security notes
 
 * Host keys: unknown → user confirms the SHA256 fingerprint (TOFU); a **changed** key is a hard error.
+* FTPS certificates: validated against the bundled Mozilla roots; one that fails (self-signed, expired, wrong name) is shown
+  with its SHA-256 fingerprint and used only after you choose "Trust once" (until the app quits) or "Always trust"
+  (saved per host:port in the app's `ftps_trusted`). Plain FTP sends the password unencrypted; prefer FTPS or SFTP.
   Kept in the app's own `known_hosts`; `~/.ssh/known_hosts` is never modified.
 * Passwords and key passphrases are stored only if you tick "Remember", and then only in the OS
-  keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service; not on Android yet).
+  keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service; on Android, encrypted
+  with a key in the Android Keystore).
   Otherwise they are asked at connect time. `servers.json` holds no secrets.
 * Tauri capabilities are limited to `core:default`, dialog open/save/message and `notification:default`, plus the app's own commands.
+* The SSH key manager writes outside `~/.nanotunnel` in exactly one place, and only on a click you confirm: it appends a line to
+  (or removes one line from) `~/.ssh/authorized_keys`, creating `~/.ssh` (0700) and the file (0600) if missing. Keys it makes
+  live in the app's data folder (`keys/`, private keys 0600) unless you pick another place. `.ntbackup` files are encrypted
+  (Argon2id + AES-256-GCM) and contain saved passwords only if you ticked "Include saved passwords".
 * Writes to servers happen only when you ask, and everything nanoTunnel places on a server lives under
   `~/.nanotunnel` (0700): Cron view edits (old crontab backed up to `~/.nanotunnel/cron-backups/crontab.bak.*`),
   the opt-in "On server" alert mode (`~/.nanotunnel/alerts/alert.sh`, `alert.conf` with your webhook/bot tokens,
@@ -112,21 +121,37 @@ Windows and macOS installers cannot be built on Linux: push a `v*` tag and
 - [x] Agentless dashboard with adaptive polling
 - [x] Saved passwords/passphrases in the OS keychain (desktop)
 - [x] Import hosts from `~/.ssh/config`
-- [x] SFTP file manager: browse, upload/download with progress, rename, delete, mkdir, edit text files
+- [x] Sidebar **Import / Export** menu: import from `~/.ssh/config`, a `.ntbackup`, or a JSON/CSV file (preview with duplicate check by host+port+user, skip or import all); export an encrypted backup, a plain JSON list or a `~/.ssh/config` snippet (Host/HostName/Port/User/IdentityFile/ProxyJump). Plain files never contain passwords
+- [x] Rename terminal tabs (double-click, or right-click → Rename tab…); the name survives a look change and reconnects
+- [x] SFTP file manager: browse, upload/download with progress, rename, delete, mkdir, edit text files; multi-select (Ctrl/Shift+click, checkboxes, long-press) with bulk delete (recursive, links never followed), download into a folder, move, copy paths
+- [x] FTP and FTPS (explicit `AUTH TLS` and implicit) profiles in the same Files view: MLSD listing with `LIST` fallback (Unix and DOS formats), upload/download with progress and resume (REST), rename, mkdir, move, recursive delete, edit text files, permissions via `SITE CHMOD`. Passive mode by default (active optional). Certificates are validated; a self-signed or invalid one shows its SHA-256 fingerprint and is used only if you trust it once or always (`ftps_trusted`). One control connection per server, re-opened on the next action if the server timed it out (one `NOOP` before an action after 20 s idle, nothing on a timer). Not yet: FTP downloads on Android
+- [x] Telnet and serial console profiles (pick the protocol in the server form): Telnet with our own small RFC 854 negotiation (ECHO/SGA accepted, terminal type `xterm-256color`, window size via NAWS, everything else refused) and an optional auto-login helper (user + password from the keychain, typed at `login:`/`Password:`), shown with an "unencrypted" warning; serial ports (desktop only) with a port picker, baud presets or custom, data bits, parity, stop bits and flow control. Both use the same terminal tabs (find, copy/paste, save output); the SSH-only views, monitor, tab limit and persistent sessions are hidden for them. The server list marks non-SSH profiles with a TELNET / SERIAL / FTP badge
+- [x] Terminal extras: find bar (Ctrl+Shift+F / ⌘F), clickable links (OSC 8 links ask first), "Save output…" to a local file, drag files onto a terminal to upload them to ~ and paste their paths; drag files onto the Files view to upload; up to 8 shells per server (OpenSSH `MaxSessions`)
+- [x] Command palette (Ctrl+K / ⌘K; Ctrl+Shift+K inside a terminal): servers, views, actions; other features add entries via `registerPaletteItems()`
+- [x] Snippets: saved commands (stored locally in `snippets.json`, import/export as JSON) with `{name:default}` variables; Insert into / Run in the active terminal from the tab bar or the command palette
+- [x] AI helper (off by default; your own Anthropic API key, kept in the OS keychain): right-click in a terminal → "Explain selection / last output with AI", or **Ask AI** in the tab bar / command palette. Sends only the question and the context text you see and can edit (plus the OS name if the System view read it); passwords, tokens, private keys and AWS keys are replaced with `[redacted]` first. Suggested commands get Copy / Insert / Run, and Run always asks first. Model is selectable (default Claude Sonnet 5.5)
+- [x] Run on servers: one command (or snippet) on several servers in parallel over their open connections, live output per server with exit code, duration, stop and timeout; asks first for destructive commands or more than 5 servers; copy or save all output
 - [x] Linux installers (.deb/.rpm/.AppImage), release workflow for Windows/macOS/Android
-- [ ] Android: keychain storage, touch-friendly terminal keys, downloads via the Storage Access Framework
+- [ ] Android: touch-friendly terminal keys; Keystore-backed saved passwords and downloads via the system
+  "save as" picker / Downloads folder are built but not yet tested on a device
 - [x] Persistent shells (nanoTunnel's own keeper `nt-keeper`, no tmux needed; tmux/screen fallback): commands keep running after closing the tab, disconnecting or quitting; reattach on reconnect
+- [x] Rename persistent sessions and preview the last lines of their screen from the Sessions menu (one command per click, never polled)
 - [x] Styled shell (opt-in): zsh + oh-my-zsh + oh-my-posh themes (bash fallback), your own rc files still loaded
 - [x] One-click removal of everything in `~/.nanotunnel`
 - [x] Dashboard "Usage by program" (Task-Manager style: containers / services / programs → processes), sampled only while open; compact network list
-- [x] Port forwarding (local, like `ssh -L`), saved per server, live traffic counters
+- [x] Port forwarding: local (`ssh -L`), remote (`ssh -R`, the server listens) and SOCKS5 (`ssh -D`), saved per server with live traffic counters; "On connect" starts a saved tunnel after every connect and reconnect
+- [x] Auto-reconnect when a connection drops (2 s, 5 s, 10 s, 30 s, then every minute for ~10 minutes; paused while offline, retried at once when the network returns or the computer wakes; saved credentials only, never a prompt). Persistent-session tabs reattach by themselves; plain shells get a new shell on a key press. Can be turned off in Settings
 - [x] SSH agent login (ssh-agent, Windows OpenSSH agent, Pageant) and jump hosts (like `ssh -J`)
-- [ ] Remote/dynamic (SOCKS) forwarding, auto-start saved tunnels on connect
+- [x] SSH key manager (Settings → SSH keys…): make ed25519 keys (optional passphrase) in the app's folder or anywhere, list the app's keys and `~/.ssh/*.pub` with SHA256 fingerprints, copy the public key; install a key on a connected server (ssh-copy-id style, only appends to `~/.ssh/authorized_keys`, asks first) and switch the server to key login; list and remove keys in the server's `authorized_keys` (the key the session logged in with can't be removed)
+- [x] Encrypted backup of the server list (Settings → Back up servers… / Restore backup…): one `.ntbackup` file, Argon2id + AES-256-GCM with your passphrase; saved passwords only if you tick the box; restore shows a preview and merges (skip or overwrite by id) or replaces
 - [x] System view: OS/hardware inventory, listening ports, interfaces, processes (kill), systemd services (status)
+- [x] Server admin through sudo (password asked only when needed, kept in memory for the connection only, "Forget sudo password"; root and NOPASSWD skip the prompt): start/stop/restart/reload/enable/disable systemd units, disk-usage explorer (`du -x -d1` on demand, drill-down), pending package updates (apt/dnf/yum/apk/pacman, security count, reboot-required, refresh lists and apply with streamed output), firewall status (ufw/firewalld/nftables/iptables, read-only)
 - [x] Docker: containers, logs/follow, inspect, shell, stats, images, compose, volumes/networks (via the `docker` CLI over SSH, not `direct-streamlocal`)
 - [x] Logs: `/var/log` tail/follow over SFTP, systemd journal view and `journalctl -f` follow
 - [x] Cron: edit the user crontab safely (backups, conflict check), run now, system jobs and systemd timers
 - [x] Alerts: in-app rules with OS notifications, optional on-server script (cron) posting to Slack/Telegram/webhook
-- [ ] Start/stop systemd services from the UI
-- [ ] Code signing + auto-update (needs Apple/Windows certificates)
+- [x] Start/stop systemd services from the UI
+- [x] Auto-update from GitHub releases (desktop; AppImage on Linux, .deb/.rpm users are pointed to their
+  package manager). Needs the `TAURI_SIGNING_PRIVATE_KEY*` repository secrets, see docs/RUNBOOK.md
+- [ ] Code signing (needs Apple/Windows certificates; steps in docs/RUNBOOK.md)
 - [ ] AI assistant with per-command approval

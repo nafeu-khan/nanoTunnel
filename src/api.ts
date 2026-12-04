@@ -15,13 +15,48 @@ export interface ServerProfile {
   tunnels?: TunnelSpec[];
   /** New shells start the styled shell from ~/.nanotunnel (set up from "Shell look"). */
   styledShell?: boolean;
+  /** How to connect; missing = "ssh" (old servers.json). */
+  protocol?: Protocol;
+  /** Line settings for protocol "serial" (host/user unused then). */
+  serial?: SerialConfig;
+  /** Options for protocol "ftp" / "ftps". */
+  ftp?: { passive: boolean; implicitTls?: boolean };
 }
 
+export type Protocol = "ssh" | "telnet" | "serial" | "ftp" | "ftps";
+export interface SerialConfig {
+  path: string;
+  baud: number;
+  dataBits: 5 | 6 | 7 | 8;
+  parity: "none" | "even" | "odd";
+  stopBits: 1 | 2;
+  flow: "none" | "software" | "hardware";
+}
+/** The protocol of a profile ("ssh" when missing). */
+export const protocolOf = (s: { protocol?: Protocol } | null | undefined): Protocol => s?.protocol ?? "ssh";
+/** Telnet and serial profiles have only a terminal (no SSH, monitor, files, ...). */
+export const isTermOnly = (s: { protocol?: Protocol } | null | undefined) => protocolOf(s) === "telnet" || protocolOf(s) === "serial";
+/** "user@host:port" style line for lists and the toolbar. */
+export function endpointLabel(s: ServerProfile): string {
+  if (protocolOf(s) === "serial") return s.serial ? `${s.serial.path} · ${s.serial.baud} ${s.serial.dataBits}${s.serial.parity[0].toUpperCase()}${s.serial.stopBits}` : "serial";
+  return `${s.user ? `${s.user}@` : ""}${s.host}:${s.port}`;
+}
+
+/** local = ssh -L, remote = ssh -R (the server listens), dynamic = ssh -D (SOCKS5 proxy here). */
+export type TunnelKind = "local" | "remote" | "dynamic";
+/**
+ * `bindHost:localPort` is always the listening side (on the server for "remote"),
+ * `remoteHost:remotePort` the target (unused for "dynamic"). Old saved tunnels have no
+ * `kind` and are "local".
+ */
 export interface TunnelSpec {
+  kind?: TunnelKind;
   bindHost: string;
   localPort: number;
   remoteHost: string;
   remotePort: number;
+  /** Start after connecting and after an automatic reconnect. */
+  autoStart?: boolean;
 }
 export interface TunnelEntry {
   id: number;
@@ -89,6 +124,18 @@ export interface ImportedHost {
 export interface Progress {
   done: number;
   total: number;
+}
+/** Result of a bulk delete / move / download (Files view multi-select). */
+export interface BulkReport {
+  /** Entries deleted / files downloaded / items moved. */
+  done: number;
+  bytes: number;
+  /** Not downloaded on purpose (links to folders, special files). */
+  skipped: string[];
+  failed: number;
+  /** The first 100 failures. */
+  errors: { path: string; error: string }[];
+  usedExec: boolean;
 }
 
 /** Persistent shells: nanoTunnel's own nt-keeper in ~/.nanotunnel, else tmux or GNU screen. */
@@ -168,6 +215,11 @@ export const api = {
   writeTerminal: (id: number, data: string) => invoke<void>("terminal_write", { id, data }),
   resizeTerminal: (id: number, cols: number, rows: number) => invoke<void>("terminal_resize", { id, cols, rows }),
   closeTerminal: (id: number) => invoke<void>("terminal_close", { id }),
+  /** Telnet / serial terminals: ids work with writeTerminal / resizeTerminal / closeTerminal. */
+  openTelnet: <T,>(host: string, port: number, cols: number, rows: number, onOutput: Channel<T>, user?: string | null, password?: string | null) =>
+    invoke<number>("telnet_open", { host, port, cols, rows, onOutput, user: user || null, password: password || null }),
+  openSerial: <T,>(config: SerialConfig, onOutput: Channel<T>) => invoke<number>("serial_open", { config, onOutput }),
+  serialPorts: () => invoke<{ path: string; label: string }[]>("serial_list_ports"),
 
   startMonitor: (serverId: string, mode: PollMode, onEvent: Channel<MonitorEvent>) =>
     invoke<void>("monitor_start", { serverId, mode, onEvent }),
@@ -192,6 +244,13 @@ export const api = {
     invoke<number>("files_download", { serverId, remote, local, onProgress }),
   upload: (serverId: string, local: string, remoteDir: string, onProgress: Channel<Progress>) =>
     invoke<string>("files_upload", { serverId, local, remoteDir, onProgress }),
+  /** Recursive: folders with everything inside; links are removed, never followed. Progress counts entries. */
+  removeMany: (serverId: string, paths: string[], onProgress: Channel<Progress>) =>
+    invoke<BulkReport>("files_remove_many", { serverId, paths, onProgress }),
+  moveMany: (serverId: string, paths: string[], destDir: string) => invoke<BulkReport>("files_move_many", { serverId, paths, destDir }),
+  /** Into the local folder `localDir`, folders recursively; never overwrites. Progress in bytes. */
+  downloadMany: (serverId: string, paths: string[], localDir: string, onProgress: Channel<Progress>) =>
+    invoke<BulkReport>("files_download_many", { serverId, paths, localDir, onProgress }),
 
   startTunnel: (serverId: string, spec: TunnelSpec) => invoke<TunnelEntry>("tunnel_start", { serverId, spec }),
   stopTunnel: (id: number) => invoke<void>("tunnel_stop", { id }),
@@ -200,6 +259,9 @@ export const api = {
   /** One exec, on demand: which of tmux/screen exists and its sessions. */
   persistList: (serverId: string) => invoke<PersistInfo>("persist_list", { serverId }),
   persistKill: (serverId: string, name: string) => invoke<void>("persist_kill", { serverId, name }),
+  persistRename: (serverId: string, name: string, newName: string) => invoke<void>("persist_rename", { serverId, name, newName }),
+  /** One exec, only on a user action: the session's screen as plain text (last `lines`), no attach. */
+  persistPeek: (serverId: string, name: string, lines?: number) => invoke<string>("persist_peek", { serverId, name, lines: lines ?? null }),
 
   /** ~/.nanotunnel on the server: everything nanoTunnel ever places there, removable in one go. */
   nthomeStatus: (serverId: string) => invoke<NtHomeStatus>("nthome_status", { serverId }),
@@ -215,6 +277,9 @@ export const api = {
   procsStop: (serverId: string) => invoke<void>("procs_stop", { serverId }),
 
   importSshConfig: () => invoke<ImportedHost[]>("ssh_config_import"),
+
+  /** Writes text to a local file (path from the save dialog). Used by terminal "Save output…". */
+  localWriteText: (path: string, content: string) => invoke<void>("local_write_text", { path, content }),
 };
 
 /** Password or key passphrase, depending on the profile's auth method. */

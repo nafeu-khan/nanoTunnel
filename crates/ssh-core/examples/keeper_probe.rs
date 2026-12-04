@@ -177,7 +177,7 @@ async fn main() -> R<()> {
     tokio::time::sleep(Duration::from_millis(1100)).await; // mtime granularity
     upload(&s1, &bin).await?;
     let (code, v) = sh(&s1, &format!("{K} version")).await?;
-    check(code == Some(0) && v.trim() == "0.1.0", &format!("version prints 0.1.0 (got {:?})", v.trim()))?;
+    check(code == Some(0) && v.trim() == "0.2.0", &format!("version prints 0.2.0 (got {:?})", v.trim()))?;
     let (code, _) = sh(&s1, &format!("{K} attach bad.name")).await?;
     check(code == Some(2), "invalid name: exit 2")?;
     let (code, msg) = sh(&s1, &format!("{K} kill nt-probe 2>&1")).await?;

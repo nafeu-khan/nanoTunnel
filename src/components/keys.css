@@ -1,0 +1,17 @@
+/* SSH key manager (KeyManager.tsx) and the backup section in Settings (BackupSection.tsx). */
+.modal.keymgr { width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+.modal.keymgr h3 { margin: 0; font-size: 11px; letter-spacing: 1.2px; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.keymgr-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.keymgr-bar h3 { margin-right: auto !important; }
+.keymgr-bar select { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; }
+.keylist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.keylist li { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; }
+.keylist .keyline { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.keylist .mono { font-family: var(--mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; grid-column: 1; }
+.keylist .keyacts { grid-column: 2; grid-row: 1 / span 2; display: flex; gap: 6px; align-items: center; }
+.keylist .keyacts button { font-size: 12px; padding: 4px 8px; white-space: nowrap; }
+.keymgr .tag { font-size: 10.5px; border: 1px solid var(--line-2); border-radius: 4px; padding: 0 5px; color: var(--muted); }
+.keymgr .tag.on { color: var(--green); border-color: var(--green); }
+.form.keygen { border: 1px dashed var(--line-2); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
+.backup-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.modal.import-choice label.check { margin: 4px 0; }

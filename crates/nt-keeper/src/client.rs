@@ -1,4 +1,4 @@
-//! The `attach`, `list` and `kill` commands (the short-lived side).
+//! The `attach`, `list`, `kill`, `peek` and `rename` commands (the short-lived side).
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -225,6 +225,100 @@ pub fn kill(name: &str) -> i32 {
                 _ => return 0,
             },
             Err(_) => return 0,
+        }
+    }
+}
+
+/// Connects to a live session, removing a stale socket on the way.
+fn connect_live(name: &str) -> Option<Fd> {
+    let path = sock_path(name);
+    match sys::connect(&path) {
+        Ok(fd) => Some(fd),
+        Err(e) => {
+            if is_stale(&e) {
+                let _ = std::fs::remove_file(&path);
+            }
+            None
+        }
+    }
+}
+
+/// Sends one request frame and waits (bounded) for the first answer frame.
+/// None: no answer in time, e.g. a session started by an older nt-keeper that
+/// ignores this request.
+fn request(fd: Fd, t: u8, payload: &[u8]) -> Option<(u8, Vec<u8>)> {
+    send(fd, t, payload).ok()?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut dec = Decoder::default();
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        if let Some(f) = dec.next_frame().ok()? {
+            return Some(f);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || sys::poll_one(fd, libc::POLLIN, left.as_millis() as i32 + 1).ok()? == 0 {
+            return None;
+        }
+        let n = sys::read(fd, &mut buf).ok()?;
+        if n == 0 {
+            return None;
+        }
+        dec.push(&buf[..n]);
+    }
+}
+
+/// Exit codes (also for rename): 1 no such session, 4 the session is too old
+/// to answer (started by an earlier nt-keeper).
+pub fn peek(name: &str, lines: u16) -> i32 {
+    let Some(fd) = connect_live(name) else {
+        eprintln!("nt-keeper: no session named {name}");
+        return 1;
+    };
+    let r = request(fd, proto::PEEK, &lines.to_be_bytes());
+    sys::close(fd);
+    match r {
+        Some((proto::TEXT, text)) => {
+            if sys::write_all(1, &text, false).is_err() {
+                return 1;
+            }
+            0
+        }
+        _ => {
+            eprintln!("nt-keeper: session {name} cannot show a preview (started by an older nt-keeper)");
+            4
+        }
+    }
+}
+
+pub fn rename(old: &str, new: &str) -> i32 {
+    if old == new {
+        return if connect_live(old).map(sys::close).is_some() { 0 } else { 1 };
+    }
+    // A live NEW is refused; a stale socket file there is cleared.
+    if let Some(fd) = connect_live(new) {
+        sys::close(fd);
+        eprintln!("nt-keeper: a session named {new} already exists");
+        return 3;
+    }
+    let Some(fd) = connect_live(old) else {
+        eprintln!("nt-keeper: no session named {old}");
+        return 1;
+    };
+    let r = request(fd, proto::RENAME, new.as_bytes());
+    sys::close(fd);
+    match r {
+        Some((proto::INFO, _)) => 0,
+        Some((proto::FAIL, msg)) => {
+            eprintln!("nt-keeper: {}", String::from_utf8_lossy(&msg));
+            if msg.ends_with(b"already exists") {
+                3
+            } else {
+                1
+            }
+        }
+        _ => {
+            eprintln!("nt-keeper: session {old} cannot be renamed (started by an older nt-keeper)");
+            4
         }
     }
 }

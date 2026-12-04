@@ -22,7 +22,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let s = SshSession::connect(&opts, std::env::temp_dir().join("nanotunnel-tunnel-kh"), Arc::new(AcceptNew)).await?;
     let t = s
-        .forward_local(TunnelSpec { bind_host: "127.0.0.1".into(), local_port: 0, remote_host: "127.0.0.1".into(), remote_port: 22 })
+        .forward_local(TunnelSpec { kind: Default::default(), bind_host: "127.0.0.1".into(), local_port: 0, remote_host: "127.0.0.1".into(), remote_port: 22, auto_start: false })
         .await?;
     println!("tunnel {} -> server's 127.0.0.1:22", t.local_addr());
 
@@ -50,7 +50,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // A target the server can't reach: counted as refused, local client is closed.
     let bad = s
-        .forward_local(TunnelSpec { bind_host: "127.0.0.1".into(), local_port: 0, remote_host: "127.0.0.1".into(), remote_port: 1 })
+        .forward_local(TunnelSpec { kind: Default::default(), bind_host: "127.0.0.1".into(), local_port: 0, remote_host: "127.0.0.1".into(), remote_port: 1, auto_start: false })
         .await?;
     let mut sock = tokio::net::TcpStream::connect(bad.local_addr()).await?;
     let mut buf = [0u8; 8];

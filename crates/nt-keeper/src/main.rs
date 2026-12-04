@@ -8,6 +8,8 @@
 //! nt-keeper attach NAME [--cols N] [--rows N] [-- CMD [ARGS...]]
 //! nt-keeper list          # JSON array of sessions
 //! nt-keeper kill NAME     # exit 1 if not found
+//! nt-keeper peek NAME [--lines N]   # the screen as plain text (no attach, no resize)
+//! nt-keeper rename OLD NEW          # exit 1 OLD not found, 3 NEW exists
 //! nt-keeper version
 //! ```
 //! NAME is `[A-Za-z0-9_-]{1,48}` (anything else: exit 2).
@@ -44,11 +46,18 @@
 //! * `Q` QUERY   (empty) — daemon answers one INFO frame and closes.
 //! * `K` KILL    (empty) — SIGHUP+SIGTERM to the session's process groups,
 //!   SIGKILL after 2 s; the daemon closes the connection when it has exited.
+//! * `P` PEEK    lines:u16 (0 = all) — daemon answers one TEXT frame (the
+//!   screen model as plain text, last `lines` non-blank rows) and closes.
+//! * `R` RENAME  new name — the daemon hard-links its socket to run/NEW.sock
+//!   (fails if that exists) and removes the old one; answers INFO or FAIL.
+//!   Sessions started by an older keeper ignore P/R (the client times out: exit 4).
 //!
 //! Daemon → client:
 //! * `O` OUTPUT  terminal bytes (the same stream goes to every client).
 //! * `E` EXIT    status:i32 (exit code, 128+signal, or -1 unknown); then close.
 //! * `I` INFO    JSON `{"name","pid","clients","created","activity","cmd"}`.
+//! * `T` TEXT    plain text (answer to PEEK).
+//! * `F` FAIL    error message (answer to RENAME); then close.
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
@@ -69,6 +78,8 @@ pub fn valid_name(name: &str) -> bool {
 const USAGE: &str = "usage: nt-keeper attach NAME [--cols N] [--rows N] [-- CMD [ARGS...]]
        nt-keeper list
        nt-keeper kill NAME
+       nt-keeper peek NAME [--lines N]
+       nt-keeper rename OLD NEW
        nt-keeper version";
 
 fn usage() -> i32 {
@@ -121,6 +132,30 @@ fn cli(args: Vec<String>) -> i32 {
             (Some(name), None) => bad_name(&name),
             _ => usage(),
         },
+        Some("peek") => {
+            let (mut name, mut lines) = (None, 0u16);
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--lines" => match it.next().and_then(|s| s.parse::<u16>().ok()) {
+                        Some(n) => lines = n.min(redraw::PEEK_MAX),
+                        None => return usage(),
+                    },
+                    _ if name.is_none() && !a.starts_with("--") => name = Some(a),
+                    _ => return usage(),
+                }
+            }
+            let Some(name) = name else { return usage() };
+            if !valid_name(&name) {
+                return bad_name(&name);
+            }
+            client::peek(&name, lines)
+        }
+        Some("rename") => match (it.next(), it.next(), it.next()) {
+            (Some(old), Some(_), None) if !valid_name(&old) => bad_name(&old),
+            (Some(_), Some(new), None) if !valid_name(&new) => bad_name(&new),
+            (Some(old), Some(new), None) => client::rename(&old, &new),
+            _ => usage(),
+        },
         Some("version" | "--version" | "-V") => {
             println!("{}", env!("CARGO_PKG_VERSION"));
             0
@@ -163,5 +198,13 @@ mod tests {
         assert_eq!(cli(v(&["attach", "ok", "--cols", "0"])), 2);
         assert_eq!(cli(v(&["frobnicate"])), 2);
         assert_eq!(cli(v(&["version"])), 0);
+        assert_eq!(cli(v(&["peek"])), 2);
+        assert_eq!(cli(v(&["peek", "a.b"])), 2);
+        assert_eq!(cli(v(&["peek", "ok", "--lines"])), 2);
+        assert_eq!(cli(v(&["peek", "ok", "--lines", "x"])), 2);
+        assert_eq!(cli(v(&["rename", "ok"])), 2);
+        assert_eq!(cli(v(&["rename", "ok", "bad name"])), 2);
+        assert_eq!(cli(v(&["rename", "../x", "ok"])), 2);
+        assert_eq!(cli(v(&["rename", "a", "b", "c"])), 2);
     }
 }

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use ssh_core::files::{Listing, TextFile};
+use ssh_core::files::{BulkReport, Listing, TextFile};
 use ssh_core::ssh_config::ImportedHost;
 use tauri::ipc::Channel;
 use tauri::State;
@@ -95,6 +95,36 @@ pub async fn files_upload(
     on_progress: Channel<Progress>,
 ) -> CmdResult<String> {
     session(&state, &server_id)?.upload(&local, &remote_dir, throttled(on_progress)).await.map_err(e)
+}
+
+/// Deletes files and whole folders (links are removed, never followed).
+/// Progress `{done, total}` counts entries; `total` is 0 while scanning.
+#[tauri::command]
+pub async fn files_remove_many(
+    state: State<'_, AppState>,
+    server_id: String,
+    paths: Vec<String>,
+    on_progress: Channel<Progress>,
+) -> CmdResult<BulkReport> {
+    session(&state, &server_id)?.remove_many(&paths, throttled(on_progress)).await.map_err(e)
+}
+
+/// Moves each path into `dest_dir` (SFTP rename, never overwrites).
+#[tauri::command]
+pub async fn files_move_many(state: State<'_, AppState>, server_id: String, paths: Vec<String>, dest_dir: String) -> CmdResult<BulkReport> {
+    session(&state, &server_id)?.move_many(&paths, &dest_dir).await.map_err(e)
+}
+
+/// Downloads files and folders (recursively) into the local folder `local_dir`. Progress in bytes.
+#[tauri::command]
+pub async fn files_download_many(
+    state: State<'_, AppState>,
+    server_id: String,
+    paths: Vec<String>,
+    local_dir: PathBuf,
+    on_progress: Channel<Progress>,
+) -> CmdResult<BulkReport> {
+    session(&state, &server_id)?.download_many(&paths, &local_dir, throttled(on_progress)).await.map_err(e)
 }
 
 #[tauri::command]

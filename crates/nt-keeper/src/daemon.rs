@@ -412,8 +412,55 @@ impl Daemon {
                 self.conns[i].kind = Kind::Killer;
                 self.begin_kill("kill requested");
             }
+            // Preview: text of the current screen model; the PTY, its size and
+            // the attached clients are not touched.
+            proto::PEEK if self.conns[i].kind == Kind::New => {
+                let lines = match p {
+                    [a, b] => u16::from_be_bytes([*a, *b]),
+                    _ => 0,
+                };
+                self.conns[i].kind = Kind::Query;
+                let text = redraw::peek_text(&self.parser, lines);
+                proto::encode(proto::TEXT, text.as_bytes(), &mut self.conns[i].out);
+                self.conns[i].close_after_flush = true;
+                self.conns[i].flush();
+            }
+            proto::RENAME if self.conns[i].kind == Kind::New => {
+                self.conns[i].kind = Kind::Query;
+                let (t, reply) = match self.rename(p) {
+                    Ok(()) => (proto::INFO, self.info()),
+                    Err(e) => (proto::FAIL, e),
+                };
+                proto::encode(t, reply.as_bytes(), &mut self.conns[i].out);
+                self.conns[i].close_after_flush = true;
+                self.conns[i].flush();
+            }
             _ => {}
         }
+    }
+
+    /// Moves the session to run/NEW.sock. link() refuses an existing NEW (no
+    /// race with a concurrent attach or rename), and the socket keeps its
+    /// inode, so attached clients and the housekeeping check are unaffected.
+    fn rename(&mut self, p: &[u8]) -> Result<(), String> {
+        let new = std::str::from_utf8(p).ok().filter(|n| crate::valid_name(n)).ok_or("invalid session name")?;
+        if new == self.name {
+            return Ok(());
+        }
+        let Some(dir) = self.sock.parent() else { return Err("no socket directory".into()) };
+        let to = dir.join(format!("{new}.sock"));
+        if let Err(e) = std::fs::hard_link(&self.sock, &to) {
+            return Err(if e.kind() == io::ErrorKind::AlreadyExists {
+                format!("a session named {new} already exists")
+            } else {
+                format!("cannot rename: {e}")
+            });
+        }
+        let _ = std::fs::remove_file(&self.sock);
+        sys::log(&format!("{}: renamed to {new}", self.name));
+        self.name = new.to_string();
+        self.sock = to;
+        Ok(())
     }
 
     fn info(&self) -> String {

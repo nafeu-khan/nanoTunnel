@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Main window: only core events are allowed; app commands are listed in the invoke handler.",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-open", "dialog:allow-save", "dialog:allow-message", "clipboard-manager:allow-read-text", "clipboard-manager:allow-write-text", "notification:default", "core:webview:allow-set-webview-zoom"]
+  "permissions": ["core:default", "dialog:allow-open", "dialog:allow-save", "dialog:allow-message", "clipboard-manager:allow-read-text", "clipboard-manager:allow-write-text", "notification:default", "core:webview:allow-set-webview-zoom", "opener:allow-open-url"]
 }

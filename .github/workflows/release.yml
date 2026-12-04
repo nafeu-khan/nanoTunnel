@@ -33,10 +33,10 @@ jobs:
             args: ""
           - os: windows-latest
             args: ""
-          - os: macos-latest            # Apple Silicon
-            args: "--target aarch64-apple-darwin"
-          - os: macos-latest            # Intel Macs
-            args: "--target x86_64-apple-darwin"
+          # - os: macos-latest            # Apple Silicon
+          #   args: "--target aarch64-apple-darwin"
+          # - os: macos-latest            # Intel Macs
+          #   args: "--target x86_64-apple-darwin"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -57,14 +57,32 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Code signing (optional until you have certificates):
-          # APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID
-          # TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD (for the auto-updater)
+          # Auto-updater: signs the update files. The public half is "plugins.updater.pubkey" in
+          # src-tauri/tauri.conf.json; the private key (.cache/updater.key) and its password
+          # (.cache/updater.key.pass) go into these repository secrets. See docs/RUNBOOK.md.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Code signing (optional until you have certificates; see docs/RUNBOOK.md "Code signing"):
+          # macOS Developer ID + notarization:
+          # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}                     # base64 of the .p12
+          # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          # APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}           # "Developer ID Application: Name (TEAMID)"
+          # APPLE_ID: ${{ secrets.APPLE_ID }}
+          # APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}                           # app-specific password
+          # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Windows Authenticode via Azure Trusted Signing (also needs bundle.windows.signCommand):
+          # AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          # AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          # AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         with:
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
           releaseName: "nanoTunnel ${{ github.ref_name }}"
           releaseDraft: true
-          args: ${{ matrix.args }}
+          # latest.json for the in-app updater (endpoint: releases/latest/download/latest.json).
+          includeUpdaterJson: true
+          # Updater artifacts (createUpdaterArtifacts) only when the signing key is set: without
+          # the secret the build would fail, so releases still work before it is added.
+          args: ${{ matrix.args }} ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && '--config src-tauri/tauri.updater.conf.json' || '' }}
 
   android:
     needs: keeper

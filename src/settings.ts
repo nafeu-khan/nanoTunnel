@@ -12,11 +12,13 @@ export interface Prefs {
   uiScale: number;
   /** Terminal font size in px, 8 – 32 (Ctrl +/−/0 in a terminal). */
   termFontSize: number;
+  /** Reconnect by itself (with backoff) when a connection drops. */
+  autoReconnect: boolean;
 }
 
 const KEY = "nanotunnel.prefs";
 const LEGACY_KEY = "ops.prefs"; // written by older versions; migrated on first read
-export const DEFAULT_PREFS: Prefs = { theme: "dark", uiScale: 0.9, termFontSize: 13 };
+export const DEFAULT_PREFS: Prefs = { theme: "dark", uiScale: 0.9, termFontSize: 13, autoReconnect: true };
 export const UI_SCALES = [0.8, 0.85, 0.9, 1, 1.1, 1.2, 1.3];
 export const TERM_MIN = 8, TERM_MAX = 32;
 
@@ -29,6 +31,7 @@ function load(): Prefs {
       theme: ["dark", "light", "system"].includes(raw.theme) ? raw.theme : DEFAULT_PREFS.theme,
       uiScale: typeof raw.uiScale === "number" ? clamp(raw.uiScale, 0.8, 1.3) : DEFAULT_PREFS.uiScale,
       termFontSize: typeof raw.termFontSize === "number" ? clamp(Math.round(raw.termFontSize), TERM_MIN, TERM_MAX) : DEFAULT_PREFS.termFontSize,
+      autoReconnect: typeof raw.autoReconnect === "boolean" ? raw.autoReconnect : DEFAULT_PREFS.autoReconnect,
     };
   } catch {
     return { ...DEFAULT_PREFS };
@@ -48,9 +51,9 @@ interface PrefsStore extends Prefs {
 export const usePrefs = create<PrefsStore>((set, get) => {
   const initial = load();
   const save = () => {
-    const { theme, uiScale, termFontSize } = get();
+    const { theme, uiScale, termFontSize, autoReconnect } = get();
     try {
-      localStorage.setItem(KEY, JSON.stringify({ theme, uiScale, termFontSize }));
+      localStorage.setItem(KEY, JSON.stringify({ theme, uiScale, termFontSize, autoReconnect }));
     } catch {
       /* not persisted; still applied for this run */
     }

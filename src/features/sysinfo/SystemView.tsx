@@ -6,6 +6,7 @@ import {
 } from "./api";
 import "./sysinfo.css";
 import { ask } from "../../ask";
+import { DiskUsage, Firewall, ServiceActions, SudoForgetButton, Updates } from "./AdminSections";
 
 const g = (cp: number) => String.fromCodePoint(cp);
 
@@ -87,6 +88,7 @@ export function SystemView({ serverId }: { serverId: string }) {
       <div className="si-bar">
         <span className="si-title"><I n="server" /> System</span>
         {loading && <span className="spinner" />}
+        <SudoForgetButton serverId={serverId} />
         <button onClick={refreshAll} disabled={loading} title="Read the inventory again (SFTP reads, no load)"><I n="refresh" /> Refresh</button>
       </div>
       {err && <div className="banner error">{err}</div>}
@@ -102,6 +104,11 @@ export function SystemView({ serverId }: { serverId: string }) {
       )}
       <Processes serverId={serverId} rev={rev} />
       <Services serverId={serverId} rev={rev} />
+      <DiskUsage serverId={serverId} />
+      <div className="si-grid">
+        <Updates serverId={serverId} />
+        <Firewall serverId={serverId} />
+      </div>
     </div>
   );
 }
@@ -493,7 +500,7 @@ function Services({ serverId, rev }: { serverId: string; rev: number }) {
               <div className="si-tools si-svc-tools">
                 <input className="si-search" placeholder="filter units…" value={q} onChange={(e) => setQ(e.target.value)} />
                 <button onClick={load} disabled={busy}><I n="refresh" className={busy ? "si-spin" : ""} /></button>
-                <span className="sub">Read-only: starting/stopping services needs sudo; use a terminal.</span>
+                <span className="sub">Click a unit for its status and Start / Stop / Restart / Enable / Disable (through sudo).</span>
               </div>
               <div className="si-scroll si-svc-scroll">
                 <table className="stat-table si-stable">
@@ -523,6 +530,7 @@ function Services({ serverId, rev }: { serverId: string; rev: number }) {
               <h2><I n="gauge" /> {status.unit}</h2>
               <button onClick={() => setStatus(null)}><I n="close" /></button>
             </header>
+            <ServiceActions serverId={serverId} unit={status.unit} onDone={() => { show({ unit: status.unit } as ServiceUnit); load(); }} />
             {status.err && <div className="banner error">{status.err}</div>}
             {!status.res && !status.err && <div className="empty"><span className="spinner" /> systemctl status…</div>}
             {status.res && <pre className="si-pre">{status.res.output || "(no output)"}</pre>}

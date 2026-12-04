@@ -20,3 +20,11 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 webpki-root-certs = "1"
 sha2 = "0.10"
 flate2 = "1"
+zeroize = "1"
+# Key manager: randomness for new ed25519 keys and their passphrase KDF salt (already in the tree via russh).
+rand = "0.10"
+# FTP / FTPS file manager (ftp/). Same rustls 0.23 (aws-lc-rs) + tokio-rustls 0.26 + webpki roots
+# that reqwest already brings in: no second TLS stack. "deprecated" enables implicit FTPS.
+suppaftp = { version = "13", default-features = false, features = ["tokio-rustls-aws-lc-rs", "deprecated"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }

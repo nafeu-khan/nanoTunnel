@@ -8,6 +8,33 @@ import { ask } from "../ask";
 
 const DEFAULT_CONFIG: ShellConfig = { style: "styled", prefer: "zsh", theme: "night-owl", include_user_rc: true };
 
+/**
+ * Why setting up / applying the nanoTunnel shell failed, in plain words, with the
+ * raw reason kept at the end so nothing is hidden.
+ */
+function explainShellError(raw: string): string {
+  const r = raw.toLowerCase();
+  const why =
+    /http|download|dns|resolve|timed out|tls|certificate/.test(r) && !/on the server/.test(r)
+      ? "this computer could not download the nanoTunnel shell files (check its internet connection or proxy)"
+      : /no space|disk quota|quota exceeded/.test(r)
+        ? "the server has no free disk space (or your disk quota is full) in your home folder"
+        : /permission denied|read-only file system|operation not permitted/.test(r)
+          ? "nanoTunnel may not write to ~/.nanotunnel in your home folder on the server"
+          : /incomplete|connection|channel|closed|eof/.test(r)
+            ? "the connection dropped while files were being copied; try again"
+            : /corrupt|checksum|sha/.test(r)
+              ? "a downloaded file did not match its checksum; try again"
+              : /linux|unsupported|arch/.test(r)
+                ? "the nanoTunnel shell needs a Linux server (x86_64, aarch64 or armv7)"
+                : /not installed/.test(r)
+                  ? "the nanoTunnel shell is not installed on this server yet"
+                  : "";
+  return why ? `nanoTunnel shell setup failed: ${why}.
+
+Details: ${raw}` : `nanoTunnel shell setup failed: ${raw}`;
+}
+
 const fmtKb = (kb: number) => (kb >= 1024 ? `${(kb / 1024).toFixed(kb >= 10240 ? 0 : 1)} MB` : `${kb} KB`);
 
 /** Forget per-viewer flags that only made sense while nanoTunnel had files on the server. */
@@ -45,7 +72,7 @@ export function ServerHomeDialog({ server, focus, onClose, onApplied }: {
       // Theme etc. come from the server; whether new tabs use it is this profile's choice
       // (read fresh from the store: this runs after an apply has just changed it).
       const styled = !!useStore.getState().servers.find((x) => x.id === server.id)?.styledShell;
-      if (st.config) setCfg({ ...st.config, style: styled && st.shell ? "styled" : "default" });
+      if (st.config) setCfg({ ...st.config, style: styled ? "styled" : "default" });
     } catch (e) {
       setErr(errorText(e));
     }
@@ -56,7 +83,7 @@ export function ServerHomeDialog({ server, focus, onClose, onApplied }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [server.id]);
 
-  const run = async (label: string, f: () => Promise<unknown>, after?: string): Promise<boolean> => {
+  const run = async (label: string, f: () => Promise<unknown>, after?: string, explain?: (e: string) => string): Promise<boolean> => {
     let ok = false;
     setBusy(label);
     setErr("");
@@ -67,7 +94,7 @@ export function ServerHomeDialog({ server, focus, onClose, onApplied }: {
       ok = true;
       if (after) setDone(after);
     } catch (e) {
-      setErr(errorText(e));
+      setErr(explain ? explain(errorText(e)) : errorText(e));
     }
     setBusy(null);
     setProgress(null);
@@ -87,19 +114,22 @@ export function ServerHomeDialog({ server, focus, onClose, onApplied }: {
 
   const applyLook = async () => {
     const styled = cfg.style === "styled";
-    const ok = await run("Applying shell look…", async () => {
+    const ok = await run(styled && !status?.shell ? "Setting up the nanoTunnel shell…" : "Applying shell look…", async () => {
       if (styled && !status?.shell) await install(["shell"], cfg);
       else if (status?.installed) await api.nthomeConfigure(server.id, cfg);
       await setStyled(styled);
-    }, styled ? "Done. The styled look is on." : "Done. Shells use your normal login shell again.");
+    }, styled ? "Done. New shells use the nanoTunnel shell." : "Done. Shells use your normal login shell again.", explainShellError);
     if (ok) onApplied?.(styled);
   };
 
   const update = () => {
     const parts: ("keeper" | "shell")[] = [];
     if (status?.keeper) parts.push("keeper");
-    if (status?.shell) parts.push("shell");
-    return run("Updating…", () => install(parts, status?.config ?? null), "Updated.");
+    // Also when the launcher is damaged (status.shell false but the shell was set up
+    // before: config present or this profile uses it), so Update repairs it.
+    const styledHere = !!useStore.getState().servers.find((x) => x.id === server.id)?.styledShell;
+    if (status?.shell || status?.config || styledHere) parts.push("shell");
+    return run("Updating…", () => install(parts, status?.config ?? null), "Updated.", parts.includes("shell") ? explainShellError : undefined);
   };
 
   const remove = async () => {
@@ -152,8 +182,8 @@ export function ServerHomeDialog({ server, focus, onClose, onApplied }: {
         </label>
         <label className={`nth-style ${cfg.style === "styled" ? "on" : ""}`}>
           <input type="radio" name="nth-style" checked={cfg.style === "styled"} onChange={() => setCfg({ ...cfg, style: "styled" })} />
-          <b>Styled</b>
-          <span className="sub">zsh + oh-my-zsh + oh-my-posh prompt (git status, exit codes, times). Falls back to bash if zsh is missing.</span>
+          <b>nanoTunnel shell</b>
+          <span className="sub">A ready-made, good-looking prompt with git status, exit codes and times. Works with the server's bash or zsh.</span>
         </label>
       </div>
       {cfg.style === "styled" && (
@@ -166,18 +196,18 @@ export function ServerHomeDialog({ server, focus, onClose, onApplied }: {
             </label>
             <label className="grow">Shell
               <select value={cfg.prefer} onChange={(e) => setCfg({ ...cfg, prefer: e.target.value as ShellConfig["prefer"] })}>
-                <option value="zsh">zsh (bash if not installed)</option>
+                <option value="zsh">Automatic (zsh if available, else bash)</option>
                 <option value="bash">bash</option>
               </select>
             </label>
           </div>
           <label className="check">
             <input type="checkbox" checked={cfg.include_user_rc} onChange={(e) => setCfg({ ...cfg, include_user_rc: e.target.checked })} />
-            Load my own ~/.zshrc / ~/.bashrc first (aliases, PATH); the styled prompt goes on top
+            Load my own ~/.zshrc / ~/.bashrc first (aliases, PATH); the nanoTunnel prompt goes on top
           </label>
           {!status?.shell && (
             <p className="hint">
-              First use downloads oh-my-posh and oh-my-zsh (about 18 MB, pinned versions, checksum-verified) to this
+              First use downloads the nanoTunnel shell files (about 18 MB, pinned and checksum-verified) to this
               computer once, then uploads about 9 MB to <code>~/.nanotunnel</code> on {server.name}. The server needs no
               internet access.
             </p>
@@ -187,7 +217,7 @@ export function ServerHomeDialog({ server, focus, onClose, onApplied }: {
       )}
       <div className="actions">
         <button className="primary" disabled={!!busy || !status || (cfg.style === "styled" && !!unsupported)} onClick={applyLook}>
-          {cfg.style === "styled" && !status?.shell ? <><I n="import" /> Set up styled shell</> : "Apply"}
+          {cfg.style === "styled" && !status?.shell ? <><I n="import" /> Set up nanoTunnel shell</> : "Apply"}
         </button>
       </div>
       <p className="hint">Open shells switch over when you apply (they restart; you're asked first). Persistent sessions keep the shell they started with.</p>
@@ -205,7 +235,7 @@ export function ServerHomeDialog({ server, focus, onClose, onApplied }: {
       {!status && !err && <p className="sub"><span className="spinner" /> checking {server.name}…</p>}
       {unsupported && (
         <div className="banner warn">
-          {status!.os} {status!.arch ?? ""}: persistent sessions and the styled shell need a Linux server (x86_64, aarch64 or armv7).
+          {status!.os} {status!.arch ?? ""}: persistent sessions and the nanoTunnel shell need a Linux server (x86_64, aarch64 or armv7).
         </div>
       )}
       {busy && (
@@ -225,7 +255,9 @@ export function ServerHomeDialog({ server, focus, onClose, onApplied }: {
             {status.up_to_date ? " · up to date" : " · update available"}
           </p>
           <div className="actions">
-            {!status.up_to_date && <button disabled={!!busy} onClick={update}><I n="refresh" /> Update</button>}
+            <button disabled={!!busy} onClick={update} title="Copy nanoTunnel's files to the server again (fixes a damaged install)">
+              <I n="refresh" /> {status.up_to_date ? "Repair" : "Update"}
+            </button>
             <button className="danger" disabled={!!busy} onClick={remove}><I n="trash" /> Remove nanoTunnel from this server</button>
           </div>
         </section>

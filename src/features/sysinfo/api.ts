@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { rememberOs } from "../ai/api";
 
 export type OsRelease = {
   prettyName: string | null;
@@ -65,7 +66,9 @@ export type ServiceList = { available: boolean; message: string | null; units: S
 export type ServiceStatus = { code: number | null; output: string };
 
 export const sysApi = {
-  inventory: (serverId: string) => invoke<SysInventory>("sysinfo_inventory", { serverId }),
+  // The OS name is remembered for the AI helper, so it never has to ask the server itself.
+  inventory: (serverId: string) =>
+    invoke<SysInventory>("sysinfo_inventory", { serverId }).then((v) => (rememberOs(serverId, v.os, v.arch), v)),
   interfaces: (serverId: string) => invoke<Interface[]>("sysinfo_interfaces", { serverId }),
   processes: (serverId: string) => invoke<ProcessList>("sysinfo_processes", { serverId }),
   kill: (serverId: string, pid: number, force: boolean) =>

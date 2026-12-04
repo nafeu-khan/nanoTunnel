@@ -1,0 +1,7 @@
+# Shell scripts and the files nanoTunnel uploads to servers must keep Unix line
+# endings even in a Windows checkout (include_str! embeds the bytes as checked out).
+*.sh text eol=lf
+crates/ssh-core/assets/** text eol=lf
+crates/ssh-core/assets/**/*.LICENSE text eol=lf
+dev/** text eol=lf
+docker/** text eol=lf

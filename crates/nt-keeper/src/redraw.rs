@@ -79,9 +79,55 @@ pub fn redraw(term: &Term) -> Vec<u8> {
     out
 }
 
+/// Most lines a preview may ask for (the screen is never taller than this anyway).
+pub const PEEK_MAX: u16 = 1000;
+
+/// The visible screen as plain text for a preview (`nt-keeper peek`): no
+/// colours or escapes, trailing spaces and blank rows below the content cut,
+/// the last `lines` rows kept (0 = all). Read-only: does not touch the model.
+pub fn peek_text(term: &Term, lines: u16) -> String {
+    let screen = term.screen();
+    let cols = screen.size().1.get();
+    let mut rows: Vec<String> = screen.rows(0, cols).map(|r| r.trim_end().to_string()).collect();
+    while rows.last().is_some_and(|r| r.is_empty()) {
+        rows.pop();
+    }
+    let keep = if lines == 0 { rows.len() } else { usize::from(lines.min(PEEK_MAX)) };
+    let start = rows.len().saturating_sub(keep);
+    let mut out = rows[start..].join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peek_plain_text() {
+        let mut t = new_term(6, 30);
+        assert_eq!(peek_text(&t, 15), "");
+        for i in 0..10 {
+            t.process(format!("\x1b[3{}mline {i}\x1b[m   \r\n", i % 8).as_bytes());
+        }
+        t.process(b"prompt$ ");
+        // 6 rows on screen: lines 5..9 + the prompt; no escapes, no trailing blanks.
+        assert_eq!(peek_text(&t, 0), "line 5\nline 6\nline 7\nline 8\nline 9\nprompt$\n");
+        assert_eq!(peek_text(&t, 2), "line 9\nprompt$\n");
+        let mut fresh = new_term(24, 80);
+        fresh.process(b"$ ls\r\na  b\r\n$ ");
+        // Blank rows under the prompt are not part of the preview.
+        assert_eq!(peek_text(&fresh, 15), "$ ls\na  b\n$\n");
+        // Full-screen apps: their (alternate) screen is what is shown.
+        fresh.process(b"\x1b[?1049h\x1b[H\x1b[2Jtop - 10:00\x1b[3;1Hmem");
+        assert_eq!(peek_text(&fresh, 15), "top - 10:00\n\nmem\n");
+        // Peeking changes nothing.
+        let before = fresh.screen().contents_formatted();
+        let _ = peek_text(&fresh, 3);
+        assert_eq!(fresh.screen().contents_formatted(), before);
+    }
 
     fn assert_same_screen(a: &Term, b: &Term) {
         let (a, b) = (a.screen(), b.screen());

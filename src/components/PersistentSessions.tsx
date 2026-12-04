@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, errorText, PersistInfo, PersistSession } from "../api";
 import { I } from "../icons";
 import { ask } from "../ask";
+import { promptText } from "../promptText";
 
 /** Stricter than the backend's persist::valid_name: no dots, because tmux turns "." into "_". */
 export const validSessionName = (n: string) => /^[A-Za-z0-9_][A-Za-z0-9_-]{0,47}$/.test(n);
@@ -23,6 +24,49 @@ const ago = (t: number | null) => {
   return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`;
 };
 
+/**
+ * Session previews: one exec per request, kept a few seconds so expanding the
+ * same session again (or re-opening the menu) does not hit the server. Never polled.
+ */
+const PEEK_TTL = 5000;
+const peekCache = new Map<string, { at: number; p: Promise<string> }>();
+const peekKey = (serverId: string, name: string) => `${serverId}\n${name}`;
+function peekSession(serverId: string, name: string, fresh = false): Promise<string> {
+  const k = peekKey(serverId, name);
+  const hit = peekCache.get(k);
+  if (hit && !fresh && Date.now() - hit.at < PEEK_TTL) return hit.p;
+  const p = api.persistPeek(serverId, name, 15);
+  peekCache.set(k, { at: Date.now(), p });
+  p.catch(() => peekCache.delete(k));
+  return p;
+}
+
+/** The last lines of a session's screen, fetched when this mounts (= the user expanded it). */
+function PeekBox({ serverId, name }: { serverId: string; name: string }) {
+  const [text, setText] = useState<string | null>(null);
+  const [err, setErr] = useState("");
+  const load = (fresh: boolean) => {
+    setErr("");
+    let alive = true;
+    peekSession(serverId, name, fresh).then(
+      (t) => alive && setText(t),
+      (e) => alive && (setText(null), setErr(errorText(e))),
+    );
+    return () => void (alive = false);
+  };
+  useEffect(() => load(false), [serverId, name]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div className="persist-peek">
+      {err ? <span className="sub">{/not available|older/i.test(err) ? "Preview not available." : err}</span>
+        : text == null ? <span className="sub"><span className="spinner" /> reading the screen…</span>
+        : <pre>{text || " "}</pre>}
+      {(text != null || err) && (
+        <button className="link" title="Read the screen again" onClick={() => (setText(null), load(true))}><I n="refresh" /></button>
+      )}
+    </div>
+  );
+}
+
 export function nextSessionName(taken: string[]) {
   for (let i = 1; ; i++) if (!taken.includes(`${OURS}${i}`)) return `${OURS}${i}`;
 }
@@ -31,10 +75,12 @@ export function nextSessionName(taken: string[]) {
  * Tab-bar menu: start a persistent shell, reattach or end running sessions.
  * Talks to the server only when opened or clicked (one exec per refresh).
  */
-export function PersistMenu({ serverId, openNames, onAttach, onSetup }: {
+export function PersistMenu({ serverId, openNames, onAttach, onSetup, onRenamed }: {
   serverId: string;
   openNames: string[];
   onAttach: (name: string) => void;
+  /** A session was renamed on the server: open tabs attached to it follow the new name. */
+  onRenamed?: (oldName: string, newName: string) => void;
   /** Opens the ~/.nanotunnel setup dialog (installs nanoTunnel's own session keeper, with consent). */
   onSetup: () => void;
 }) {
@@ -43,6 +89,8 @@ export function PersistMenu({ serverId, openNames, onAttach, onSetup }: {
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [name, setName] = useState("");
+  /** The session whose preview is shown (one at a time). */
+  const [peek, setPeek] = useState<string | null>(null);
   const box = useRef<HTMLDivElement>(null);
 
   const refresh = async () => {
@@ -78,6 +126,25 @@ export function PersistMenu({ serverId, openNames, onAttach, onSetup }: {
     if (!(await ask(`End session "${s.name}" on the server? Everything running in it is stopped.${warn}`, { ok: "End session" }))) return;
     try {
       await api.persistKill(serverId, s.name);
+    } catch (e) {
+      setErr(errorText(e));
+    }
+    refresh();
+  };
+  const rename = async (s: PersistSession) => {
+    const taken = info?.sessions.map((x) => x.name) ?? [];
+    const to = await promptText(`New name for session "${s.name}":`, {
+      title: "Rename session", value: s.name, ok: "Rename",
+      validate: (v) => !validSessionName(v.trim()) ? "Letters, digits, - and _ only (max 48)."
+        : v.trim() !== s.name && taken.includes(v.trim()) ? "A session with that name is already running." : null,
+    });
+    const nn = to?.trim();
+    if (!nn || nn === s.name) return;
+    try {
+      await api.persistRename(serverId, s.name, nn);
+      peekCache.delete(peekKey(serverId, s.name));
+      if (peek === s.name) setPeek(nn);
+      onRenamed?.(s.name, nn);
     } catch (e) {
       setErr(errorText(e));
     }
@@ -125,10 +192,14 @@ export function PersistMenu({ serverId, openNames, onAttach, onSetup }: {
               <ul className="persist-list">
                 {info.sessions.map((s) => {
                   const inTab = openNames.includes(s.name);
+                  const shown = peek === s.name;
                   return (
-                    <li key={s.name}>
+                    <li key={s.name} className={shown ? "expanded" : undefined}>
+                      <div className="persist-row">
+                      <button className="link" title={shown ? "Hide preview" : "Preview: the last lines of its screen (reads it once)"}
+                        onClick={() => setPeek(shown ? null : s.name)}><I n="eye" /></button>
                       <span className={`dot ${s.attached ? "connected" : "detached"}`} />
-                      <span className="grow">
+                      <span className="grow" onClick={() => setPeek(shown ? null : s.name)}>
                         <b>{s.name}</b>
                         {!s.name.startsWith(OURS) && <span className="sub"> · yours</span>}
                         <span className="sub">
@@ -137,8 +208,12 @@ export function PersistMenu({ serverId, openNames, onAttach, onSetup }: {
                           {s.activity != null && ` · ${ago(s.activity)}`}
                         </span>
                       </span>
-                      <button onClick={() => start(s.name)}>{inTab ? "Show" : "Attach"}</button>
+                      {!shown && <button onClick={() => start(s.name)}>{inTab ? "Show" : "Attach"}</button>}
+                      <button title="Rename this session" onClick={() => rename(s)}><I n="pencil" /></button>
                       <button className="danger" title="End this session on the server" onClick={() => kill(s)}><I n="trash" /></button>
+                      </div>
+                      {shown && <PeekBox serverId={serverId} name={s.name} />}
+                      {shown && <button className="primary persist-attach" onClick={() => start(s.name)}>{inTab ? "Show" : "Attach"}</button>}
                     </li>
                   );
                 })}

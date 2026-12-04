@@ -22,8 +22,26 @@ metrics-core.workspace = true
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-clipboard-manager = "2"
+tauri-plugin-opener = "2"
+# Encrypted server-list backup (backup.rs): Argon2id + AES-256-GCM, both already in the tree via russh.
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+rand = "0.10"
+# AI helper (ai.rs): HTTPS to api.anthropic.com. Same reqwest/rustls + webpki roots as ssh-core, so no new crates.
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+webpki-root-certs = "1"
 
 # OS credential store: macOS Keychain, Windows Credential Manager, Linux Secret Service.
-# Not on mobile yet: there the app asks for the password on each connect.
+# Android uses the AndroidKeyStore instead (android_jni.rs + SecureStore.kt).
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 keyring = "4"
+# Auto-update from GitHub releases (desktop only; Android updates are a new APK).
+tauri-plugin-updater = "2"
+# Serial consoles (serial.rs). Default features off: no libudev (port list uses sysfs on Linux).
+serialport = { version = "4", default-features = false }
+
+# JNI calls into the app's own Kotlin helpers (secure storage, SAF downloads). Same jni
+# version tao/wry already use, so nothing extra is compiled.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"

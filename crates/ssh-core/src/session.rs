@@ -59,6 +59,11 @@ pub(crate) struct ClientHandler {
     port: u16,
     known_hosts: PathBuf,
     prompt: Arc<dyn HostKeyPrompt>,
+    /// Remote forwards (ssh -R) by the port the server listens on.
+    forwards: crate::tunnel::RemoteForwards,
+    /// Dropped together with the handler, i.e. when the connection's task ends:
+    /// that is what [`SshSession::closed`] waits for.
+    _alive: tokio::sync::watch::Sender<()>,
 }
 
 impl client::Handler for ClientHandler {
@@ -71,6 +76,29 @@ impl client::Handler for ClientHandler {
             PublicKeyOrCertificate::Certificate(cert) => PublicKey::new(cert.public_key().clone(), ""),
         };
         hostkey::verify(&self.host, self.port, &key, &self.known_hosts, &*self.prompt).await
+    }
+
+    /// A connection to a port the server listens on for us (ssh -R). Unknown
+    /// ports (a forward we already cancelled) are refused.
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        _connected_address: &str,
+        connected_port: u32,
+        originator_address: &str,
+        originator_port: u32,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<()> {
+        let tx = self.forwards.lock().unwrap().get(&connected_port).cloned();
+        match tx {
+            Some(tx) => {
+                reply.accept().await;
+                let _ = tx.send((channel, format!("{originator_address}:{originator_port}")));
+            }
+            None => reply.reject(russh::ChannelOpenFailure::AdministrativelyProhibited).await,
+        }
+        Ok(())
     }
 }
 
@@ -88,6 +116,14 @@ struct Inner {
     label: String,
     /// The jump host this connection runs through, kept alive as long as we are.
     _via: Option<SshSession>,
+    /// sudo password (memory only, zeroized on drop/disconnect) and probed mode.
+    sudo: crate::sudo::SudoState,
+    forwards: crate::tunnel::RemoteForwards,
+    /// Errors (sender gone) once the connection's task has ended.
+    alive: tokio::sync::watch::Receiver<()>,
+    /// The public key this session logged in with (`None`: password). The key
+    /// manager uses it to refuse removing that key from authorized_keys.
+    auth_key: Option<PublicKey>,
 }
 
 impl SshSession {
@@ -116,7 +152,10 @@ impl SshSession {
             preferred: hostkey::preferred_for(&opts.host, opts.port, &known_hosts),
             ..Default::default()
         });
-        let handler = ClientHandler { host: opts.host.clone(), port: opts.port, known_hosts, prompt };
+        let forwards = crate::tunnel::RemoteForwards::default();
+        let (alive_tx, alive) = tokio::sync::watch::channel(());
+        let handler =
+            ClientHandler { host: opts.host.clone(), port: opts.port, known_hosts, prompt, forwards: forwards.clone(), _alive: alive_tx };
 
         let timeout = Duration::from_secs(opts.connect_timeout_secs);
         let mut handle = match via {
@@ -135,19 +174,24 @@ impl SshSession {
             }
         };
 
-        let ok = match &opts.auth {
+        let (ok, used_key) = match &opts.auth {
             Auth::Password { password } => {
-                handle.authenticate_password(&opts.user, password).await?.success()
+                (handle.authenticate_password(&opts.user, password).await?.success(), None)
             }
             Auth::KeyFile { path, passphrase } => {
                 let key = russh::keys::load_secret_key(expand_tilde(path), passphrase.as_deref())?;
-                auth_key(&mut handle, &opts.user, key).await?
+                let public = key.public_key().clone();
+                (auth_key(&mut handle, &opts.user, key).await?, Some(public))
             }
             Auth::KeyPem { pem, passphrase } => {
                 let key = russh::keys::decode_secret_key(pem, passphrase.as_deref())?;
-                auth_key(&mut handle, &opts.user, key).await?
+                let public = key.public_key().clone();
+                (auth_key(&mut handle, &opts.user, key).await?, Some(public))
             }
-            Auth::Agent => auth_agent(&mut handle, &opts.user).await?,
+            Auth::Agent => match auth_agent(&mut handle, &opts.user).await? {
+                Some(k) => (true, Some(k)),
+                None => (false, None),
+            },
         };
         if !ok {
             return Err(Error::AuthFailed);
@@ -163,8 +207,17 @@ impl SshSession {
                     Some(j) => format!("{}@{}:{} via {}", opts.user, opts.host, opts.port, j.label()),
                 },
                 _via: via.cloned(),
+                sudo: Default::default(),
+                forwards,
+                alive,
+                auth_key: used_key,
             }),
         })
+    }
+
+    /// The public key this session authenticated with; `None` for password logins.
+    pub fn auth_public_key(&self) -> Option<&PublicKey> {
+        self.inner.auth_key.as_ref()
     }
 
     pub fn label(&self) -> &str {
@@ -175,14 +228,61 @@ impl SshSession {
         self.inner.handle.is_closed()
     }
 
+    /// Resolves once the connection has ended (dropped by the network, closed by
+    /// the server, keepalive timeout, or our own disconnect). Purely local: it
+    /// waits for the connection task to finish and sends nothing to the server.
+    pub async fn closed(&self) {
+        let mut rx = self.inner.alive.clone();
+        loop {
+            tokio::select! {
+                r = rx.changed() => if r.is_err() { return },
+                // Safety net in case the handler outlives the task for some reason.
+                _ = tokio::time::sleep(Duration::from_secs(5)) => if self.is_closed() { return },
+            }
+        }
+    }
+
+    /// True if both handles are the same connection (not just the same server).
+    pub fn same(&self, other: &SshSession) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    pub(crate) fn remote_forwards(&self) -> &crate::tunnel::RemoteForwards {
+        &self.inner.forwards
+    }
+
+    pub(crate) fn handle(&self) -> &Handle<ClientHandler> {
+        &self.inner.handle
+    }
+
     /// The single shared SFTP channel (one long-lived `sftp-server` process on
     /// the remote). Used by the file manager *and* the metrics poller.
     pub async fn sftp(&self) -> Result<Arc<SftpSession>> {
         self.inner
             .sftp
             .get_or_try_init(|| async {
-                let ch = self.inner.handle.channel_open_session().await?;
+                let mut ch = self.inner.handle.channel_open_session().await?;
                 ch.request_subsystem(true, "sftp").await?;
+                // Wait for the server's answer. Without this, a server with no SFTP
+                // subsystem made SftpSession::new wait 10 s and leak the channel each
+                // time; after ~10 tries sshd's MaxSessions refused every new channel.
+                let answer = tokio::time::timeout(Duration::from_secs(10), async {
+                    loop {
+                        match ch.wait().await {
+                            Some(ChannelMsg::Success) => return true,
+                            Some(ChannelMsg::Failure) | Some(ChannelMsg::Close) | Some(ChannelMsg::Eof) | None => return false,
+                            Some(_) => {}
+                        }
+                    }
+                })
+                .await;
+                if answer != Ok(true) {
+                    let _ = ch.close().await;
+                    return Err(match answer {
+                        Err(_) => Error::Timeout,
+                        Ok(_) => Error::Io(std::io::Error::other("the server has no SFTP subsystem")),
+                    });
+                }
                 let sftp = SftpSession::new(ch.into_stream()).await?;
                 Ok::<_, Error>(Arc::new(sftp))
             })
@@ -253,7 +353,12 @@ impl SshSession {
         Ok((code, out))
     }
 
+    pub(crate) fn sudo_state(&self) -> &crate::sudo::SudoState {
+        &self.inner.sudo
+    }
+
     pub async fn disconnect(&self) -> Result<()> {
+        self.inner.sudo.forget();
         self.inner.handle.disconnect(Disconnect::ByApplication, "", "en").await?;
         Ok(())
     }
@@ -301,7 +406,8 @@ async fn connect_agent() -> Result<Agent> {
     Err(Error::Agent("SSH agents are not supported on this platform".into()))
 }
 
-async fn auth_agent(handle: &mut Handle<ClientHandler>, user: &str) -> Result<bool> {
+/// Returns the agent key the server accepted, or `None` if none was.
+async fn auth_agent(handle: &mut Handle<ClientHandler>, user: &str) -> Result<Option<PublicKey>> {
     use russh::keys::agent::AgentIdentity;
     let mut agent = connect_agent().await?;
     let ids = agent.request_identities().await?;
@@ -317,13 +423,18 @@ async fn auth_agent(handle: &mut Handle<ClientHandler>, user: &str) -> Result<bo
             }
         };
         match r {
-            Ok(r) if r.success() => return Ok(true),
+            Ok(r) if r.success() => {
+                return Ok(Some(match id {
+                    AgentIdentity::PublicKey { key, .. } => key.clone(),
+                    AgentIdentity::Certificate { certificate, .. } => PublicKey::new(certificate.public_key().clone(), ""),
+                }))
+            }
             Ok(_) => {}
             // e.g. the agent asked the user to confirm and they declined: try the next key.
             Err(e) => tracing::debug!("agent key rejected: {e}"),
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// `~/.ssh/id_ed25519` → `/home/me/.ssh/id_ed25519` (HOME, or USERPROFILE on Windows).

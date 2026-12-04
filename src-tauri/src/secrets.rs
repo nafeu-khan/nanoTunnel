@@ -1,5 +1,6 @@
 //! Saved passwords / key passphrases, kept in the operating system's own
-//! credential store, never in the app's files.
+//! credential store, never in the app's files (on Android: encrypted with an
+//! AndroidKeyStore key, see `imp` below).
 
 const SERVICE: &str = "com.nanotunnel.app";
 /// Service name used before the rename (the old bundle id). Entries found there
@@ -56,7 +57,29 @@ mod imp {
     }
 }
 
-#[cfg(mobile)]
+/// Android: no keychain service, so an AndroidKeyStore AES-GCM key encrypts the values and
+/// SharedPreferences store them (SecureStore.kt, reached over JNI). There is no legacy
+/// service to migrate from: older Android builds never saved anything.
+#[cfg(target_os = "android")]
+mod imp {
+    use crate::android_jni as j;
+
+    pub fn available() -> bool {
+        let _ = super::SERVICE;
+        j::secure_available()
+    }
+    pub fn get(id: &str) -> Result<Option<String>, String> {
+        j::secure_get(id)
+    }
+    pub fn set(id: &str, secret: &str) -> Result<(), String> {
+        j::secure_set(id, secret)
+    }
+    pub fn delete(id: &str) -> Result<(), String> {
+        j::secure_delete(id)
+    }
+}
+
+#[cfg(all(mobile, not(target_os = "android")))]
 mod imp {
     pub fn available() -> bool {
         let _ = super::SERVICE;

@@ -1,0 +1,32 @@
+/* Admin parts of the System view (AdminSections.tsx). Classes prefixed .ad- */
+.ad-svc-acts { margin-bottom: 8px; display: flex; flex-direction: column; gap: 6px; }
+.ad-svc-acts button.danger { color: var(--danger-text); border-color: var(--danger-line); }
+
+.ad-path { width: 280px; }
+.ad-crumbs { font: 12px var(--mono); margin: 8px 0 6px; color: var(--muted); }
+.ad-crumbs .link { font: inherit; padding: 0 2px; }
+.ad-du { display: flex; flex-direction: column; gap: 2px; max-height: 460px; overflow: auto; margin-top: 6px; }
+.ad-du-row { display: grid; grid-template-columns: minmax(120px, 1.2fr) 2fr 80px 56px; align-items: center; gap: 10px;
+  text-align: left; padding: 3px 8px; font: 12px var(--mono); border: 1px solid transparent; border-radius: 6px; background: none; color: var(--text); }
+button.ad-du-row { cursor: pointer; }
+button.ad-du-row:hover { background: var(--hover-bg); border-color: var(--line); }
+.ad-du-row.up { grid-template-columns: 1fr; }
+.ad-du-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ad-du-name .nf { color: var(--yellow); }
+.ad-du-bar { position: relative; height: 10px; background: var(--track); border-radius: 3px; overflow: hidden; }
+.ad-du-bar i { position: absolute; inset: 0 auto 0 0; background: var(--cyan); opacity: .75; box-shadow: 0 0 6px rgba(var(--cyan-rgb), .5); }
+.ad-du-row.files .ad-du-bar i { background: var(--muted); box-shadow: none; }
+.ad-du-size { text-align: right; color: var(--green); font-weight: 700; }
+.ad-du-pct { text-align: right; font-size: 11px; }
+
+.ad-upd header, .ad-fw header { flex-wrap: wrap; }
+.ad-upd-sum { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; font-size: 12.5px; }
+.ad-big { font-size: 24px; font-weight: 800; line-height: 1; }
+.ad-upd-list { max-height: 300px; overflow: auto; }
+.ad-log { max-height: 280px; margin-top: 8px; white-space: pre-wrap; word-break: break-word; }
+
+@media (max-width: 700px) {
+  .ad-path { width: 100%; }
+  .ad-du-row { grid-template-columns: minmax(90px, 1fr) 1fr 70px; }
+  .ad-du-pct { display: none; }
+}

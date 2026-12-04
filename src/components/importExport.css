@@ -1,0 +1,16 @@
+/* Sidebar Import / Export menu (ServerImportExport.tsx). */
+.side-actions { position: relative; }
+.io-menu { display: flex; }
+.io-menu > button.active { border-color: var(--line-2); background: var(--panel-2); }
+.io-pop {
+  position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; width: max-content; min-width: 100%;
+  max-width: calc(100vw - 24px); background: var(--panel); border: 1px solid var(--line-2); border-radius: 10px;
+  padding: 6px; box-shadow: 0 12px 32px rgba(0, 0, 0, .45); display: flex; flex-direction: column; gap: 2px; font-size: 12.5px;
+}
+.io-pop .io-head { padding: 6px 8px 2px; font-size: 10.5px; letter-spacing: 1.1px; text-transform: uppercase; color: var(--muted); }
+.io-pop .io-head:not(:first-child) { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 8px; }
+.io-pop button { display: flex; align-items: center; justify-content: flex-start; gap: 8px; text-align: left; background: none; border: 0; border-radius: 6px; padding: 6px 8px; color: var(--text); white-space: nowrap; }
+.io-pop button:hover, .io-pop button:focus-visible { background: var(--panel-2); }
+.modal.io-choice { width: min(560px, calc(100vw - 32px)); }
+.modal.io-choice p { margin: 0 0 8px; }
+.modal.io-choice label.check { display: flex; margin: 4px 0; }

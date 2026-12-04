@@ -1,13 +1,30 @@
 import { listen } from "@tauri-apps/api/event";
-import { FormEvent, useEffect, useState } from "react";
-import { api, errorText, HostKeyRequest, ImportedHost, ServerProfile } from "../api";
+import { FormEvent, useEffect, useRef, useState } from "react";
+import { api, errorText, HostKeyRequest, ImportedHost, Protocol, protocolOf, ServerProfile } from "../api";
 import { useStore } from "../store";
+import { FtpFields, PROTOCOLS, SerialFields, switchProtocol, TelnetFields } from "./ProtocolFields";
+import { showMessage } from "../promptText";
 
 export function Modal({ title, children, onClose, className }: {
   title: string; children: React.ReactNode; onClose?: () => void; className?: string;
 }) {
+  // Escape closes the topmost dialog only (when closing is allowed right now,
+  // e.g. not mid-install).
+  const self = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!onClose) return;
+    const k = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const all = document.querySelectorAll(".modal-backdrop");
+      if (all[all.length - 1] !== self.current) return;
+      e.preventDefault();
+      onClose();
+    };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [onClose]);
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
+    <div ref={self} className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
       <div className={className ? `modal ${className}` : "modal"} role="dialog" aria-label={title}>
         <h2>{title}</h2>
         {children}
@@ -38,26 +55,45 @@ export function ServerForm({ initial, onSave, onClose }: {
     }
     return false;
   };
-  const jumpChoices = servers.filter((j) => !routesThrough(j));
+  const jumpChoices = servers.filter((j) => protocolOf(j) === "ssh" && !routesThrough(j));
   const [method, setMethod] = useState<Method>(s.useAgent ? "agent" : s.keyPath ? "key" : "password");
+  const proto = protocolOf(s);
+  /** Telnet auto-login password; goes to the keychain on save, never into servers.json. */
+  const [pw, setPw] = useState("");
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    const ssh = proto === "ssh";
+    if (proto === "telnet" && s.user && pw) api.setSecret(s.id, pw).catch((e) => showMessage(`Could not save the password in the keychain: ${errorText(e)}`));
     onSave({
       ...s,
-      name: s.name || s.host,
-      keyPath: method === "key" ? s.keyPath : null,
-      useAgent: method === "agent",
+      name: s.name || (proto === "serial" ? (s.serial?.path ?? "serial") : s.host),
+      host: proto === "serial" ? "" : s.host,
+      keyPath: ssh && method === "key" ? s.keyPath : null,
+      useAgent: ssh && method === "agent",
+      jumpVia: ssh ? s.jumpVia : null,
     });
   };
   return (
     <Modal title={initial ? "Edit server" : "Add server"} onClose={onClose}>
       <form onSubmit={submit} className="form">
+        <label>Protocol
+          <select value={proto} onChange={(e) => setS(switchProtocol(s, e.target.value as Protocol, initial))}>
+            {PROTOCOLS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+          </select>
+        </label>
         <label>Name<input value={s.name} onChange={field("name")} placeholder="web-1 (optional)" /></label>
+        {proto !== "serial" && (
         <div className="row">
           <label className="grow">Host<input required value={s.host} onChange={field("host")} placeholder="192.0.2.10" autoFocus /></label>
           <label className="port">Port<input required type="number" min={1} max={65535} value={s.port} onChange={field("port")} /></label>
         </div>
-        <label>User<input required value={s.user} onChange={field("user")} /></label>
+        )}
+        {proto === "telnet" && <label>User <span className="hint">(optional, for auto-login)</span><input value={s.user} onChange={field("user")} /></label>}
+        {proto !== "telnet" && proto !== "serial" && <label>User<input required value={s.user} onChange={field("user")} /></label>}
+        {proto === "telnet" && <TelnetFields s={s} pw={pw} setPw={setPw} />}
+        {proto === "serial" && <SerialFields s={s} setS={setS} />}
+        {(proto === "ftp" || proto === "ftps") && <FtpFields s={s} setS={setS} />}
+        {proto === "ssh" && <>
         <label>Log in with
           <select value={method} onChange={(e) => setMethod(e.target.value as Method)}>
             <option value="password">Password</option>
@@ -78,6 +114,7 @@ export function ServerForm({ initial, onSave, onClose }: {
           </select>
         </label>
         {s.jumpVia && <p className="hint">Host is resolved by the jump server, so a private address like 10.0.0.5 works.</p>}
+        </>}
         <div className="actions">
           <button type="button" onClick={onClose}>Cancel</button>
           <button className="primary" type="submit">Save</button>

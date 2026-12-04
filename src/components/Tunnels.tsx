@@ -1,18 +1,27 @@
 import { FormEvent, useEffect, useState } from "react";
 import { I } from "../icons";
-import { api, errorText, ServerProfile, TunnelEntry, TunnelSpec } from "../api";
+import { api, errorText, ServerProfile, TunnelEntry, TunnelKind, TunnelSpec } from "../api";
 import { useStore } from "../store";
 
+const kindOf = (t: TunnelSpec): TunnelKind => t.kind ?? "local";
+/** Same tunnel (ignores the "start on connect" flag). */
 const same = (a: TunnelSpec, b: TunnelSpec) =>
-  a.bindHost === b.bindHost && a.localPort === b.localPort && a.remoteHost === b.remoteHost && a.remotePort === b.remotePort;
+  kindOf(a) === kindOf(b) && a.bindHost === b.bindHost && a.localPort === b.localPort &&
+  (kindOf(a) === "dynamic" || (a.remoteHost === b.remoteHost && a.remotePort === b.remotePort));
 const fmtBytes = (b: number) => (b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(1)} KiB` : `${(b / 1048576).toFixed(1)} MiB`);
 
-/** Local port forwards (ssh -L) over this server's connection. */
+const KINDS: { kind: TunnelKind; label: string; hint: string }[] = [
+  { kind: "local", label: "Local (-L)", hint: "A port on this computer reaches a service the server can reach." },
+  { kind: "remote", label: "Remote (-R)", hint: "A port on the server reaches a service this computer can reach." },
+  { kind: "dynamic", label: "SOCKS (-D)", hint: "A SOCKS5 proxy on this computer; connections leave from the server." },
+];
+
+/** Port forwards over this server's connection: local (ssh -L), remote (ssh -R) and SOCKS (ssh -D). */
 export function Tunnels({ server }: { server: ServerProfile }) {
   const upsert = useStore((s) => s.upsert);
   const [running, setRunning] = useState<TunnelEntry[]>([]);
   const [err, setErr] = useState("");
-  const [form, setForm] = useState({ localPort: "", remoteHost: "127.0.0.1", remotePort: "", lan: false });
+  const [form, setForm] = useState({ kind: "local" as TunnelKind, localPort: "", remoteHost: "127.0.0.1", remotePort: "", lan: false, autoStart: false });
   const saved = server.tunnels ?? [];
 
   // Local bookkeeping only: refreshing this list sends nothing to the server.
@@ -41,33 +50,57 @@ export function Tunnels({ server }: { server: ServerProfile }) {
 
   const add = async (e: FormEvent) => {
     e.preventDefault();
+    const dynamic = form.kind === "dynamic";
     const spec: TunnelSpec = {
+      kind: form.kind,
+      // For "remote" this is where the server listens; most servers only allow loopback anyway.
       bindHost: form.lan ? "0.0.0.0" : "127.0.0.1",
-      localPort: Number(form.localPort) || 0,
-      remoteHost: form.remoteHost.trim(),
-      remotePort: Number(form.remotePort),
+      localPort: Number(form.localPort) || (dynamic ? 1080 : 0),
+      remoteHost: dynamic ? "" : form.remoteHost.trim(),
+      remotePort: dynamic ? 0 : Number(form.remotePort),
+      autoStart: form.autoStart,
     };
-    if (!spec.remoteHost || !spec.remotePort) return;
+    if (!dynamic && (!spec.remoteHost || !spec.remotePort)) return;
     if (!saved.some((s) => same(s, spec))) await save([...saved, spec]);
     await start(spec);
     setForm({ ...form, localPort: "", remotePort: "" });
   };
+  const toggleAuto = (spec: TunnelSpec) => save(saved.map((s) => (same(s, spec) ? { ...s, autoStart: !s.autoStart } : s)));
 
   const rows = [
     ...saved.map((spec) => ({ spec, run: running.find((r) => same(r.status.spec, spec)) })),
     // Tunnels started with port 0 resolve to a real port; still list them.
     ...running.filter((r) => !saved.some((s) => same(s, r.status.spec))).map((run) => ({ spec: run.status.spec, run })),
   ];
+  const k = form.kind;
 
   return (
     <div className="tunnels">
       <form className="tunnel-form" onSubmit={add}>
-        <label>Local port<input inputMode="numeric" placeholder="auto" value={form.localPort} onChange={(e) => setForm({ ...form, localPort: e.target.value })} /></label>
-        <span className="arrow"><I n="tunnel" /></span>
-        <label className="grow">Host (as seen from the server)<input value={form.remoteHost} onChange={(e) => setForm({ ...form, remoteHost: e.target.value })} /></label>
-        <label>Port<input required inputMode="numeric" placeholder="5432" value={form.remotePort} onChange={(e) => setForm({ ...form, remotePort: e.target.value })} /></label>
-        <label className="check" title="Let other devices on your network use this tunnel">
-          <input type="checkbox" checked={form.lan} onChange={(e) => setForm({ ...form, lan: e.target.checked })} /> LAN
+        <label title={KINDS.find((x) => x.kind === k)?.hint}>Type
+          <select value={k} onChange={(e) => setForm({ ...form, kind: e.target.value as TunnelKind })}>
+            {KINDS.map((x) => <option key={x.kind} value={x.kind}>{x.label}</option>)}
+          </select>
+        </label>
+        <label>{k === "remote" ? "Server port" : k === "dynamic" ? "SOCKS port" : "Local port"}
+          <input inputMode="numeric" placeholder={k === "dynamic" ? "1080" : "auto"} value={form.localPort} onChange={(e) => setForm({ ...form, localPort: e.target.value })} />
+        </label>
+        {k !== "dynamic" && (
+          <>
+            <span className="arrow"><I n="tunnel" /></span>
+            <label className="grow">{k === "remote" ? "Host (as seen from this computer)" : "Host (as seen from the server)"}
+              <input value={form.remoteHost} onChange={(e) => setForm({ ...form, remoteHost: e.target.value })} />
+            </label>
+            <label>Port<input required inputMode="numeric" placeholder={k === "remote" ? "3000" : "5432"} value={form.remotePort} onChange={(e) => setForm({ ...form, remotePort: e.target.value })} /></label>
+          </>
+        )}
+        <label className="check" title={k === "remote"
+          ? "Ask the server to listen on all its addresses (needs GatewayPorts in its sshd_config)"
+          : "Let other devices on your network use this tunnel"}>
+          <input type="checkbox" checked={form.lan} onChange={(e) => setForm({ ...form, lan: e.target.checked })} /> {k === "remote" ? "Public" : "LAN"}
+        </label>
+        <label className="check" title="Start this tunnel whenever this server connects or reconnects">
+          <input type="checkbox" checked={form.autoStart} onChange={(e) => setForm({ ...form, autoStart: e.target.checked })} /> On connect
         </label>
         <button className="primary" type="submit"><I n="plus" /> Add & start</button>
       </form>
@@ -76,29 +109,41 @@ export function Tunnels({ server }: { server: ServerProfile }) {
       <div className="tunnel-list">
         {!rows.length && (
           <p className="sub">
-            Forward a local port to a service the server can reach, e.g. local 5433 → 127.0.0.1:5432 to use the server's
-            PostgreSQL from this computer. Traffic goes through the existing SSH connection.
+            Local: forward a port here to a service the server can reach, e.g. local 5433 → 127.0.0.1:5432 to use the
+            server's PostgreSQL from this computer. Remote: let the server reach a service on this computer. SOCKS: point a
+            browser at 127.0.0.1:1080 to browse from the server's network. Traffic goes through the existing SSH connection.
           </p>
         )}
-        {rows.map(({ spec, run }, i) => (
-          <div key={i} className={`tunnel ${run ? "on" : ""}`}>
-            <span className={`dot ${run ? "connected" : ""}`} />
-            <code className="grow">
-              {run ? run.status.local : `${spec.bindHost}:${spec.localPort || "auto"}`} → {spec.remoteHost}:{spec.remotePort}
-              {spec.bindHost !== "127.0.0.1" && <span className="warn-text"> · LAN</span>}
-            </code>
-            {run && (
-              <span className="sub">
-                {run.status.active} open · {run.status.total} total · ↑{fmtBytes(run.status.bytesOut)} ↓{fmtBytes(run.status.bytesIn)}
-                {run.status.failed > 0 && <span className="warn-text"> · {run.status.failed} refused by server</span>}
-              </span>
-            )}
-            {run ? <button onClick={() => stop(run.id)}><I n="pause" /> Stop</button> : <button onClick={() => start(spec)}><I n="plug" /> Start</button>}
-            {saved.some((s) => same(s, spec)) && (
-              <button className="danger" title="Forget this tunnel" onClick={() => (run && stop(run.id), save(saved.filter((s) => !same(s, spec))))}>×</button>
-            )}
-          </div>
-        ))}
+        {rows.map(({ spec, run }, i) => {
+          const kind = kindOf(spec);
+          const isSaved = saved.some((s) => same(s, spec));
+          const listen = run ? run.status.local : `${spec.bindHost}:${spec.localPort || "auto"}`;
+          return (
+            <div key={i} className={`tunnel ${run ? "on" : ""}`}>
+              <span className={`dot ${run ? "connected" : ""}`} />
+              <span className="kind">{kind === "local" ? "-L" : kind === "remote" ? "-R" : "SOCKS"}</span>
+              <code className="grow">
+                {kind === "dynamic" ? `${listen} (SOCKS5)` : kind === "remote" ? `server ${listen} → ${spec.remoteHost}:${spec.remotePort} here` : `${listen} → ${spec.remoteHost}:${spec.remotePort}`}
+                {spec.bindHost !== "127.0.0.1" && <span className="warn-text"> · {kind === "remote" ? "public" : "LAN"}</span>}
+              </code>
+              {run && (
+                <span className="sub">
+                  {run.status.active} open · {run.status.total} total · ↑{fmtBytes(run.status.bytesOut)} ↓{fmtBytes(run.status.bytesIn)}
+                  {run.status.failed > 0 && <span className="warn-text"> · {run.status.failed} failed</span>}
+                </span>
+              )}
+              {isSaved && (
+                <label className="check" title="Start this tunnel whenever this server connects or reconnects">
+                  <input type="checkbox" checked={!!spec.autoStart} onChange={() => toggleAuto(spec)} /> On connect
+                </label>
+              )}
+              {run ? <button onClick={() => stop(run.id)}><I n="pause" /> Stop</button> : <button onClick={() => start(spec)}><I n="plug" /> Start</button>}
+              {isSaved && (
+                <button className="danger" title="Forget this tunnel" onClick={() => (run && stop(run.id), save(saved.filter((s) => !same(s, spec))))}>×</button>
+              )}
+            </div>
+          );
+        })}
       </div>
     </div>
   );

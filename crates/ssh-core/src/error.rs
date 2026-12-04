@@ -17,6 +17,8 @@ pub enum Error {
     Agent(String),
     #[error("jump host: {0}")]
     Jump(String),
+    #[error("{0}")]
+    Tunnel(String),
     #[error(
         "HOST KEY CHANGED for {host}:{port} (known_hosts line {line}). \
          New fingerprint {fingerprint}. This may be a man-in-the-middle attack; \
@@ -43,12 +45,21 @@ pub enum Error {
     NotRegular(String),
     #[error("{0} was replaced or moved since it was opened; reopen it before saving")]
     Changed(String),
+    /// A bulk file action refused a target (e.g. deleting `/` or the home folder).
+    #[error("refused: {0}")]
+    Refused(String),
     #[error(
         "HOST KEY TYPE CHANGED for {host}:{port}: a {known} key is already trusted (known_hosts line {line}) \
          but the server now offers {offered} {fingerprint}. This may be a man-in-the-middle attack; \
          remove the old entry only if you know why the key changed."
     )]
     HostKeyTypeChanged { host: String, port: u16, line: usize, known: String, offered: String, fingerprint: String },
+    /// FTP / FTPS (ftp module): the server's reply or a transport error, readable as is.
+    #[error("{0}")]
+    Ftp(String),
+    /// FTPS certificate that failed validation and is not trusted by the user (yet).
+    #[error("the FTPS certificate of {host}:{port} is not trusted ({reason}). SHA-256 fingerprint {fingerprint}")]
+    CertUntrusted { host: String, port: u16, fingerprint: String, reason: String, changed: bool },
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

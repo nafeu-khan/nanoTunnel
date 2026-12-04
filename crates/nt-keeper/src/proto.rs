@@ -11,6 +11,10 @@ pub const KILL: u8 = b'K'; // c→d  (empty) end the session
 pub const OUTPUT: u8 = b'O'; // d→c  terminal output bytes
 pub const EXIT: u8 = b'E'; // d→c  status:i32 (-1 = unknown); daemon closes after it
 pub const INFO: u8 = b'I'; // d→c  JSON object describing the session
+pub const PEEK: u8 = b'P'; // c→d  lines:u16 — daemon answers TEXT and closes (no attach, no resize)
+pub const RENAME: u8 = b'R'; // c→d  new name (UTF-8) — daemon answers INFO (done) or FAIL, then closes
+pub const TEXT: u8 = b'T'; // d→c  plain text (the screen for PEEK)
+pub const FAIL: u8 = b'F'; // d→c  error message; daemon closes after it
 
 /// Largest accepted payload; anything bigger is a protocol error.
 pub const MAX_FRAME: usize = 1 << 20;

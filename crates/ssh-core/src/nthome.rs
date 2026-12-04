@@ -441,8 +441,13 @@ fn shell_files() -> Vec<SmallFile> {
     v
 }
 
+/// Unix line endings plus a final newline. The assets are embedded with
+/// include_str!, which keeps the bytes of the checkout: a Windows checkout
+/// (git core.autocrlf) gives CRLF, and `sh` then reads `in\r` and fails with
+/// "Syntax error: word unexpected (expecting "in")". Never ship a \r.
 fn with_newline(s: &str) -> String {
-    if s.ends_with('\n') { s.to_string() } else { format!("{s}\n") }
+    let s = s.replace("\r\n", "\n");
+    if s.ends_with('\n') { s } else { format!("{s}\n") }
 }
 
 /// Version of the small shell files (changes whenever any of them does).
@@ -466,7 +471,8 @@ if [ -d "$d" ] && [ ! -L "$d" ]; then
   [ -x "$d/bin/nt-keeper" ] && echo KEEPER=1
   [ -x "$d/bin/oh-my-posh" ] && echo POSH=1
   [ -f "$d/oh-my-zsh/oh-my-zsh.sh" ] && echo OMZ=1
-  [ -f "$d/shell/start.sh" ] && echo START=1
+  # A launcher that does not parse (e.g. CRLF from an old Windows build) counts as missing, so Update/Repair rewrites it.
+  [ -f "$d/shell/start.sh" ] && sh -n "$d/shell/start.sh" 2>/dev/null && echo START=1
   echo "SIZE=$(du -sk "$d" 2>/dev/null | cut -f1)"
   if [ -r "$d/shell/config" ]; then while IFS= read -r l || [ -n "$l" ]; do echo "CFG $l"; done < "$d/shell/config"; fi
   if [ -r "$d/manifest.json" ]; then printf 'MANIFEST '; tr -d '\n' < "$d/manifest.json"; echo; fi
@@ -600,12 +606,25 @@ struct Needs {
 
 /// Exec command for a styled terminal without persistence: runs start.sh,
 /// or explains and starts the normal login shell when it is missing.
+/// Shown (in the terminal) when start.sh exists but does not parse; `$e` holds
+/// sh's own complaint. Shared with persist.rs.
+pub const SHELL_DAMAGED: &str = "printf '\\033[33mnanoTunnel shell could not start: its launcher on this server is damaged (%s).\\nOpen Look and press Update (or Repair) to fix it. Starting your normal shell for now.\\033[0m\\n' \"$e\" >&2";
+pub const SHELL_MISSING: &str = "nanoTunnel shell is not set up on this server (open Look to set it up); starting your normal shell.";
+
 pub fn styled_shell_command() -> String {
-    let script = "s=\"$HOME/.nanotunnel/shell/start.sh\"\n\
-                  if [ -r \"$s\" ]; then exec sh \"$s\"; fi\n\
-                  echo 'nanoTunnel: the styled shell is not installed on this server (set it up under Shell look); starting your normal shell.' >&2\n\
-                  exec \"${SHELL:-/bin/sh}\" -l\n";
-    format!("sh -c {}", sh_quote(script))
+    let script = format!(
+        "s=\"$HOME/.nanotunnel/shell/start.sh\"\n\
+         if [ -r \"$s\" ]; then\n\
+         \x20 if e=$(sh -n \"$s\" 2>&1); then exec sh \"$s\"; fi\n\
+         \x20 {damaged}\n\
+         else\n\
+         \x20 echo {missing} >&2\n\
+         fi\n\
+         exec \"${{SHELL:-/bin/sh}}\" -l\n",
+        damaged = SHELL_DAMAGED,
+        missing = sh_quote(SHELL_MISSING),
+    );
+    format!("sh -c {}", sh_quote(&script))
 }
 
 // ------------------------------------------------------------------ remote helpers
@@ -1162,6 +1181,36 @@ pub async fn remove(s: &SshSession) -> Result<()> {
 mod tests {
     use super::*;
     use std::process::Command;
+
+    #[test]
+    fn damaged_launcher_explains_and_falls_back() {
+        // A CRLF start.sh (old Windows build) must not end the terminal with a bare sh error.
+        let home = std::env::temp_dir().join(format!("nt-damaged-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".nanotunnel/shell")).unwrap();
+        std::fs::write(home.join(".nanotunnel/shell/start.sh"), "case $k in\r\n  a) ;;\r\nesac\r\n").unwrap();
+        let cmd = styled_shell_command();
+        let script = cmd.strip_prefix("sh -c ").unwrap();
+        let o = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("eval {script}"))
+            .env("HOME", &home)
+            .env("SHELL", "/bin/echo")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(err.contains("nanoTunnel shell could not start") && err.contains("Update"), "{err}");
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "-l", "fell back to the login shell");
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn shell_files_never_contain_cr() {
+        // A Windows (CRLF) checkout must still upload Unix scripts.
+        assert_eq!(with_newline("case $k in\r\n  a) ;;\r\nesac"), "case $k in\n  a) ;;\nesac\n");
+        for f in shell_files() {
+            assert!(!f.content.contains('\r'), "{} has a carriage return", f.path);
+        }
+    }
 
     #[test]
     fn arches() {

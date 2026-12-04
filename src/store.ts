@@ -1,16 +1,21 @@
 import { Channel } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import { alertsKeepAwake } from "./features/alerts/engine";
-import { api, Auth, DiskUsage, errorText, Metrics, MonitorEvent, PollMode, ServerProfile, Tier } from "./api";
+import { api, Auth, DiskUsage, errorText, isTermOnly, Metrics, MonitorEvent, PollMode, ServerProfile, Tier } from "./api";
+import { rememberAuth, startAutoTunnels } from "./connAuto";
+import { ftpApi, ftpConnect, isFtp } from "./ftpApi";
 
 export const HISTORY = 90; // points kept for sparklines (3 min at 2s)
 
 export type View = "terminal" | "dashboard" | "system" | "docker" | "logs" | "cron" | "files" | "tunnels" | "alerts";
 
-export type ConnState = "disconnected" | "connecting" | "connected" | "error";
+/** "reconnecting": the connection dropped and src/reconnect.ts is retrying (terminal tabs stay open). */
+export type ConnState = "disconnected" | "connecting" | "connected" | "error" | "reconnecting";
 
 export interface Live {
   state: ConnState;
+  /** Telnet/serial: the tab's socket/port is not open (connect failed or ended). */
+  rawDown?: boolean;
   error?: string;
   tier?: Tier;
   metrics?: Metrics;
@@ -20,6 +25,10 @@ export interface Live {
   rxHist: number[];
   txHist: number[];
   mode?: PollMode;
+  /** Changes on every successful (re)connect; terminals watch it to reopen after a drop. */
+  gen?: number;
+  /** Reconnect attempt number while state is "reconnecting". */
+  attempt?: number;
 }
 
 const emptyLive = (): Live => ({ state: "disconnected", cpuHist: [], memHist: [], rxHist: [], txHist: [] });
@@ -121,19 +130,52 @@ export const useStore = create<Store>((set, get) => {
     },
 
     connect: async (s, auth, remember) => {
-      patch(s.id, { ...emptyLive(), state: "connecting" });
+      // FTP / FTPS: no SSH at all, no monitor; only the Files view. The control connection
+      // is re-opened lazily by the backend if the server timed it out.
+      if (isFtp(s)) {
+        patch(s.id, { ...emptyLive(), state: "connecting" });
+        try {
+          await ftpConnect(s, auth.kind === "password" ? auth.password : auth.kind === "key_file" ? (auth.passphrase ?? "") : "");
+          patch(s.id, { state: "connected", error: undefined, gen: Date.now() });
+          if (get().selected === s.id) set({ view: "files" });
+          rememberAuth(s.id, auth);
+          if (remember) await api.setSecret(s.id, remember.secret).catch(console.error);
+          return true;
+        } catch (e) {
+          patch(s.id, { state: "error", error: errorText(e) });
+          return false;
+        }
+      }
+      // Telnet / serial: no SSH session, no monitor. "Connected" only mounts the terminal
+      // tabs; each tab opens its own Telnet socket or serial port (TerminalView).
+      if (isTermOnly(s)) {
+        set({ view: "terminal" });
+        patch(s.id, { ...emptyLive(), state: "connected", gen: Date.now() });
+        return true;
+      }
+      // A reconnect keeps its state (and with it the open terminal tabs) until it succeeds.
+      const re = get().live[s.id]?.state === "reconnecting";
+      if (!re) patch(s.id, { ...emptyLive(), state: "connecting" });
       try {
         await api.connect(s, auth);
-        patch(s.id, { state: "connected" });
+        // Cancelled while this attempt was under way: don't come back to life.
+        if (re && get().live[s.id]?.state !== "reconnecting") {
+          await api.disconnect(s.id).catch(() => {});
+          return false;
+        }
+        patch(s.id, { state: "connected", error: undefined, attempt: undefined, gen: Date.now() });
+        rememberAuth(s.id, auth);
         if (remember) await api.setSecret(s.id, remember.secret).catch(console.error);
         const ch = new Channel<MonitorEvent>();
         ch.onmessage = onMonitor(s.id);
         const mode = desiredMode(s.id);
         await api.startMonitor(s.id, mode, ch);
         patch(s.id, { mode });
+        startAutoTunnels(s);
         return true;
       } catch (e) {
-        patch(s.id, { state: "error", error: errorText(e) });
+        if (re && get().live[s.id]?.state === "reconnecting") patch(s.id, { error: errorText(e) });
+        else if (!re) patch(s.id, { state: "error", error: errorText(e) });
         return false;
       }
     },
@@ -142,6 +184,7 @@ export const useStore = create<Store>((set, get) => {
       // Servers reached through this one lose their path too.
       for (const s of get().servers)
         if (s.jumpVia === id && get().live[s.id]?.state === "connected") await get().disconnect(s.id);
+      if (isFtp(get().servers.find((x) => x.id === id))) await ftpApi.disconnect(id).catch(() => {});
       await api.disconnect(id).catch(() => {});
       patch(id, emptyLive());
     },

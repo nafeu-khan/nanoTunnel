@@ -41,6 +41,6 @@ if [ "$STYLE" = styled ]; then
   if command -v bash >/dev/null 2>&1; then
     exec bash --rcfile "$NT_HOME/shell/bash/bashrc" -i
   fi
-  echo "nanoTunnel: neither zsh nor bash is installed here; starting your login shell" >&2
+  echo "nanoTunnel shell needs bash or zsh on this server, and neither is installed; starting your normal shell." >&2
 fi
 exec "${SHELL:-/bin/sh}" -l

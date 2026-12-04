@@ -139,8 +139,8 @@ impl SshSession {
         Ok(to)
     }
 
-    /// Deletes a file, symlink or **empty** directory. Recursive delete is
-    /// deliberately not offered: one mis-click must not wipe a tree.
+    /// Deletes a file, symlink or **empty** directory. For folders with content
+    /// use [`remove_many`](Self::remove_many) (the UI asks first and names them).
     pub async fn remove(&self, path: &str) -> Result<()> {
         let sftp = self.sftp().await?;
         if sftp.symlink_metadata(path).await?.is_dir() {
@@ -354,6 +354,435 @@ impl SshSession {
     }
 }
 
+// ── Bulk actions (multi-select in the Files view) ────────────────────────────
+
+/// One item that failed in a bulk action.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemError {
+    pub path: String,
+    pub error: String,
+}
+
+/// Result of a bulk delete / download / move. Failures don't stop the rest.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkReport {
+    /// Entries deleted (files, links and folders) / files downloaded / items moved.
+    pub done: u64,
+    /// Bytes downloaded.
+    pub bytes: u64,
+    /// Not downloaded on purpose (links to folders, devices, FIFOs …).
+    pub skipped: Vec<String>,
+    /// Number of failures; `errors` keeps the first [`MAX_ERRORS`].
+    pub failed: u64,
+    pub errors: Vec<ItemError>,
+    /// Some trees were removed with one `rm -rf` exec instead of SFTP.
+    pub used_exec: bool,
+}
+
+pub const MAX_ERRORS: usize = 100;
+/// A folder tree with more entries than this is removed with one `rm -rf`
+/// exec (one process instead of one SFTP round trip per entry); if exec is
+/// not allowed, SFTP is used anyway.
+pub const EXEC_DELETE_THRESHOLD: usize = 5000;
+/// SFTP removes in flight at once (one sftp-server, so this is just pipelining).
+const PARALLEL: usize = 16;
+
+impl BulkReport {
+    fn merge(&mut self, other: BulkReport) {
+        self.failed += other.failed;
+        let room = MAX_ERRORS.saturating_sub(self.errors.len());
+        self.errors.extend(other.errors.into_iter().take(room));
+    }
+
+    fn fail(&mut self, path: &str, err: impl std::fmt::Display) {
+        self.failed += 1;
+        if self.errors.len() < MAX_ERRORS {
+            self.errors.push(ItemError { path: path.to_string(), error: err.to_string() });
+        }
+    }
+}
+
+/// `/a/./b//c/` → `/a/b/c`. `None` for relative paths and any `..` component.
+fn normalize_abs(p: &str) -> Option<String> {
+    if !p.starts_with('/') || p.contains('\0') {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for c in p.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => return None,
+            c => parts.push(c),
+        }
+    }
+    Some(format!("/{}", parts.join("/")))
+}
+
+/// Checks a recursive-delete target and returns it normalized. Refuses
+/// relative paths, `..` components, `/`, the home folder and any folder
+/// that contains the home folder.
+pub fn check_delete_target(path: &str, home: &str) -> Result<String> {
+    let refuse = |why: &str| Error::Refused(format!("{path}: {why}"));
+    let norm = normalize_abs(path).ok_or_else(|| refuse("only absolute paths without '..' can be deleted"))?;
+    if norm == "/" {
+        return Err(refuse("the root folder is never deleted"));
+    }
+    if let Some(home) = normalize_abs(home) {
+        if norm == home {
+            return Err(refuse("your home folder is never deleted"));
+        }
+        if home.starts_with(&format!("{norm}/")) {
+            return Err(refuse("it contains your home folder"));
+        }
+    }
+    Ok(norm)
+}
+
+/// Local file name for a remote one: refuses separators and dot names so a
+/// download can't write outside the chosen folder (Windows too).
+fn check_local_name(name: &str) -> Result<()> {
+    check_name(name)?;
+    if name.contains('\\') || (cfg!(windows) && name.contains(':')) {
+        return Err(Error::InvalidName(name.to_string()));
+    }
+    Ok(())
+}
+
+fn base_name(path: &str) -> &str {
+    path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
+}
+
+/// A folder tree read without following links. `dirs` is breadth-first, so
+/// every parent comes before its children (reverse it to remove bottom-up).
+#[derive(Default)]
+struct Tree {
+    /// Everything that is not a folder (files, symlinks, sockets …) with its size.
+    files: Vec<(String, u64)>,
+    dirs: Vec<String>,
+}
+
+impl SshSession {
+    /// The remote home folder (where sftp-server starts), canonical.
+    async fn home_dir(&self) -> Result<String> {
+        match self.sftp().await {
+            Ok(sftp) => Ok(sftp.canonicalize(".").await?.to_string()),
+            Err(_) => {
+                let cmd = crate::sudo::wrap_command("cd && pwd -P", None, false);
+                let (code, out) = self.exec_capture(&cmd).await?;
+                let home = String::from_utf8_lossy(&out).trim().to_string();
+                if code != Some(0) || !home.starts_with('/') {
+                    return Err(Error::Io(std::io::Error::other("could not find the home folder")));
+                }
+                Ok(home)
+            }
+        }
+    }
+
+    /// Reads the tree under `root` (a folder, not followed if it is a link).
+    /// `None` once it has more than `limit` entries. Unreadable folders are
+    /// reported and kept (their removal will then fail and be reported too).
+    async fn walk(&self, root: &str, limit: usize, report: &mut BulkReport) -> Result<Option<Tree>> {
+        let sftp = self.sftp().await?;
+        let mut t = Tree { files: Vec::new(), dirs: vec![root.to_string()] };
+        let mut i = 0;
+        while i < t.dirs.len() {
+            let dir = t.dirs[i].clone();
+            i += 1;
+            match sftp.read_dir(dir.as_str()).await {
+                Ok(rd) => {
+                    for e in rd {
+                        let name = e.file_name().to_string();
+                        if check_name(&name).is_err() {
+                            report.fail(&join(&dir, &name), "unexpected name in folder listing");
+                            continue;
+                        }
+                        let p = join(&dir, &name);
+                        // readdir attributes are lstat's: a link to a folder is a link here.
+                        let ft = e.file_type();
+                        if ft.is_dir() {
+                            t.dirs.push(p);
+                        } else {
+                            t.files.push((p, e.metadata().size.unwrap_or(0)));
+                        }
+                    }
+                }
+                Err(err) => report.fail(&dir, Error::from(err)),
+            }
+            if t.files.len() + t.dirs.len() > limit {
+                return Ok(None);
+            }
+        }
+        Ok(Some(t))
+    }
+
+    /// One `rm -rf -- <paths>` exec. Paths must already have passed
+    /// [`check_delete_target`]; each is single-quoted for `sh`.
+    async fn rm_rf_exec(&self, paths: &[String]) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let args: Vec<String> = paths.iter().map(|p| crate::sudo::sh_quote(p)).collect();
+        let script = format!("LC_ALL=C rm -rf -- {} 2>&1", args.join(" "));
+        let (code, out) = self.exec_capture(&crate::sudo::wrap_command(&script, None, false)).await?;
+        if code == Some(0) {
+            Ok(())
+        } else {
+            let msg = String::from_utf8_lossy(&out).trim().to_string();
+            Err(Error::Io(std::io::Error::other(if msg.is_empty() { format!("rm exited with {code:?}") } else { msg })))
+        }
+    }
+
+    /// Deletes files, links and whole folder trees. Links are never followed
+    /// (a link to a folder is removed, its target stays). Files are removed
+    /// first, then folders bottom-up. Refused targets: see
+    /// [`check_delete_target`]. `progress(done, total)`; `total` is 0 while
+    /// the trees are still being read.
+    pub async fn remove_many(&self, paths: &[String], progress: impl FnMut(u64, u64) + Send) -> Result<BulkReport> {
+        self.remove_many_with(paths, EXEC_DELETE_THRESHOLD, progress).await
+    }
+
+    /// [`remove_many`](Self::remove_many) with the tree size above which one
+    /// `rm -rf` exec is tried first (`usize::MAX` = SFTP only, 0 = always exec).
+    pub async fn remove_many_with(
+        &self,
+        paths: &[String],
+        exec_threshold: usize,
+        mut progress: impl FnMut(u64, u64) + Send,
+    ) -> Result<BulkReport> {
+        let mut report = BulkReport::default();
+        let home = self.home_dir().await?;
+        let mut targets = Vec::new();
+        for p in paths {
+            match check_delete_target(p, &home) {
+                Ok(t) => targets.push(t),
+                Err(e) => report.fail(p, e),
+            }
+        }
+        progress(0, 0);
+
+        let sftp = match self.sftp().await {
+            Ok(s) => s,
+            Err(_) => {
+                // No SFTP on this server: one exec for everything.
+                report.used_exec = true;
+                match self.rm_rf_exec(&targets).await {
+                    Ok(()) => report.done += targets.len() as u64,
+                    Err(e) => {
+                        for t in &targets {
+                            report.fail(t, &e);
+                        }
+                    }
+                }
+                progress(report.done, report.done);
+                return Ok(report);
+            }
+        };
+
+        let mut all = Tree::default();
+        for t in targets {
+            let md = match sftp.symlink_metadata(t.as_str()).await {
+                Ok(md) => md,
+                Err(e) => {
+                    report.fail(&t, Error::from(e));
+                    continue;
+                }
+            };
+            if !md.is_dir() {
+                all.files.push((t, 0));
+                continue;
+            }
+            // Errors of a walk cut short are dropped: the full walk reports them again.
+            let mut first = BulkReport::default();
+            let tree = match self.walk(&t, exec_threshold, &mut first).await? {
+                Some(tree) => {
+                    report.merge(first);
+                    tree
+                }
+                None => {
+                    if self.rm_rf_exec(std::slice::from_ref(&t)).await.is_ok() {
+                        report.used_exec = true;
+                        report.done += 1;
+                        continue;
+                    }
+                    // exec refused or failed: do it entry by entry after all.
+                    self.walk(&t, usize::MAX, &mut report).await?.unwrap_or_default()
+                }
+            };
+            all.files.extend(tree.files);
+            all.dirs.extend(tree.dirs);
+        }
+
+        let total = report.done + (all.files.len() + all.dirs.len()) as u64;
+        progress(report.done, total);
+
+        let mut set = tokio::task::JoinSet::new();
+        let mut files = all.files.into_iter();
+        loop {
+            while set.len() < PARALLEL {
+                let Some((f, _)) = files.next() else { break };
+                let s = sftp.clone();
+                set.spawn(async move {
+                    let r = s.remove_file(f.as_str()).await;
+                    (f, r)
+                });
+            }
+            let Some(joined) = set.join_next().await else { break };
+            match joined {
+                Ok((_, Ok(()))) => report.done += 1,
+                Ok((f, Err(e))) => report.fail(&f, Error::from(e)),
+                Err(e) => report.fail("?", e),
+            }
+            progress(report.done, total);
+        }
+        // Children before parents; a folder that still has content fails and is reported.
+        for d in all.dirs.iter().rev() {
+            match sftp.remove_dir(d.as_str()).await {
+                Ok(()) => report.done += 1,
+                Err(e) => report.fail(d, Error::from(e)),
+            }
+            progress(report.done, total);
+        }
+        Ok(report)
+    }
+
+    /// Moves `path` into the folder `dest_dir` (same name). `dest_dir` may be
+    /// `~` or `~/…`. Refuses to overwrite and to move a folder into itself.
+    pub async fn move_to(&self, path: &str, dest_dir: &str) -> Result<String> {
+        let sftp = self.sftp().await?;
+        let name = base_name(path);
+        check_name(name)?;
+        let src = normalize_abs(path).ok_or_else(|| Error::Refused(format!("{path}: not an absolute path")))?;
+        let dest_dir = dest_dir.trim();
+        let dest_in = if dest_dir.is_empty() || dest_dir == "~" {
+            ".".to_string()
+        } else if let Some(rest) = dest_dir.strip_prefix("~/") {
+            join(&sftp.canonicalize(".").await?.to_string(), rest)
+        } else {
+            dest_dir.to_string()
+        };
+        let dest = sftp.canonicalize(dest_in.as_str()).await?.to_string();
+        if !sftp.metadata(dest.as_str()).await?.is_dir() {
+            return Err(Error::Refused(format!("{dest} is not a folder")));
+        }
+        if dest == src || dest.starts_with(&format!("{src}/")) {
+            return Err(Error::Refused(format!("{path}: a folder can't be moved into itself")));
+        }
+        let to = join(&dest, name);
+        if to == src {
+            return Err(Error::Refused(format!("{path} is already in {dest}")));
+        }
+        // lstat: a dangling link under the name also counts as taken.
+        if sftp.symlink_metadata(to.as_str()).await.is_ok() {
+            return Err(Error::Exists(to));
+        }
+        sftp.rename(path, to.as_str()).await?;
+        Ok(to)
+    }
+
+    /// [`move_to`](Self::move_to) for each path; failures are collected.
+    pub async fn move_many(&self, paths: &[String], dest_dir: &str) -> Result<BulkReport> {
+        let mut report = BulkReport::default();
+        for p in paths {
+            match self.move_to(p, dest_dir).await {
+                Ok(_) => report.done += 1,
+                Err(e) => report.fail(p, e),
+            }
+        }
+        Ok(report)
+    }
+
+    /// Downloads files and whole folders into the local folder `local_dir`,
+    /// each under its own name. Never overwrites: an existing local name is
+    /// an error for that item. Inside folders, links to files are downloaded
+    /// (their content), links to folders and special files are skipped.
+    /// `progress(done_bytes, total_bytes)`.
+    pub async fn download_many(
+        &self,
+        paths: &[String],
+        local_dir: &Path,
+        mut progress: impl FnMut(u64, u64) + Send,
+    ) -> Result<BulkReport> {
+        let sftp = self.sftp().await?;
+        let mut report = BulkReport::default();
+        // (remote, local) files to fetch with their sizes; local folders to create first.
+        let mut jobs: Vec<(String, std::path::PathBuf, u64)> = Vec::new();
+        let mut mkdirs: Vec<std::path::PathBuf> = Vec::new();
+        for p in paths {
+            let name = base_name(p);
+            if let Err(e) = check_local_name(name) {
+                report.fail(p, e);
+                continue;
+            }
+            let local = local_dir.join(name);
+            if tokio::fs::symlink_metadata(&local).await.is_ok() {
+                report.fail(p, Error::Exists(local.display().to_string()));
+                continue;
+            }
+            let md = match sftp.symlink_metadata(p.as_str()).await {
+                Ok(md) => md,
+                Err(e) => {
+                    report.fail(p, Error::from(e));
+                    continue;
+                }
+            };
+            if !md.is_dir() {
+                jobs.push((p.clone(), local, md.size.unwrap_or(0)));
+                continue;
+            }
+            let root = p.trim_end_matches('/').to_string();
+            let Some(tree) = self.walk(&root, usize::MAX, &mut report).await? else { continue };
+            let rel = |remote: &str| -> Result<std::path::PathBuf> {
+                let mut out = local.clone();
+                for c in remote[root.len()..].split('/').filter(|c| !c.is_empty()) {
+                    check_local_name(c)?;
+                    out.push(c);
+                }
+                Ok(out)
+            };
+            for d in &tree.dirs {
+                match rel(d) {
+                    Ok(l) => mkdirs.push(l),
+                    Err(e) => report.fail(d, e),
+                }
+            }
+            for (f, size) in tree.files {
+                match rel(&f) {
+                    Ok(l) => jobs.push((f, l, size)),
+                    Err(e) => report.fail(&f, e),
+                }
+            }
+        }
+        for d in mkdirs {
+            // create_dir (not _all): the top folder must not exist yet; parents come first.
+            if let Err(e) = tokio::fs::create_dir(&d).await {
+                report.fail(&d.display().to_string(), e);
+            }
+        }
+        let total: u64 = jobs.iter().map(|j| j.2).sum();
+        let mut base = 0u64;
+        progress(0, total);
+        for (remote, local, size) in jobs {
+            if local.parent().is_some_and(|p| !p.exists()) {
+                continue; // its folder could not be created (already reported)
+            }
+            let res = self.download(&remote, &local, |d, _| progress(base + d.min(size), total.max(base + d))).await;
+            match res {
+                Ok(n) => {
+                    report.done += 1;
+                    report.bytes += n;
+                }
+                Err(Error::NotRegular(_)) => report.skipped.push(remote),
+                Err(e) => report.fail(&remote, e),
+            }
+            base += size;
+            progress(base.min(total), total);
+        }
+        Ok(report)
+    }
+}
+
 pub(crate) fn parse_passwd(s: &str) -> std::collections::HashMap<u32, String> {
     s.lines()
         .filter_map(|l| {
@@ -386,5 +815,38 @@ mod tests {
         assert!(check_name("..").is_err());
         assert!(check_name("a/b").is_err());
         assert!(check_name("ok.txt").is_ok());
+    }
+
+    #[test]
+    fn delete_targets() {
+        let home = "/home/dev";
+        assert_eq!(check_delete_target("/home/dev/tmp/x", home).unwrap(), "/home/dev/tmp/x");
+        assert_eq!(check_delete_target("/tmp//a/./b/", home).unwrap(), "/tmp/a/b");
+        assert_eq!(check_delete_target("/home/devel", home).unwrap(), "/home/devel");
+        for bad in ["/", "//", "/.", "/home/dev", "/home/dev/", "/home", "/home/./dev", "/tmp/../etc", "/tmp/a/..", "rel/path", "", "~", "/tmp/a\0b"] {
+            assert!(check_delete_target(bad, home).is_err(), "{bad:?} must be refused");
+        }
+        // Without a usable home only the structural checks apply.
+        assert!(check_delete_target("/x", "").is_ok());
+        assert!(check_delete_target("/", "").is_err());
+    }
+
+    #[test]
+    fn local_names_and_base() {
+        assert!(check_local_name("a.txt").is_ok());
+        assert!(check_local_name("a\\b").is_err());
+        assert!(check_local_name("..").is_err());
+        assert_eq!(base_name("/a/b/c"), "c");
+        assert_eq!(base_name("/a/b/"), "b");
+    }
+
+    #[test]
+    fn report_caps_errors() {
+        let mut r = BulkReport::default();
+        for i in 0..(MAX_ERRORS + 5) {
+            r.fail(&format!("/p{i}"), "x");
+        }
+        assert_eq!(r.failed as usize, MAX_ERRORS + 5);
+        assert_eq!(r.errors.len(), MAX_ERRORS);
     }
 }

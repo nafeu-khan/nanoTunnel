@@ -108,21 +108,30 @@ fn attach_script_ex(name: &str, cols: u32, rows: u32, styled: bool) -> String {
     let t = tmux_target(name);
     let kn = sh_quote(&keeper_name(name));
     // Optional command for a NEW session (existing sessions keep their shell).
-    let (keeper_cmd, tmux_cmd, screen_cmd) = if styled {
+    // Styled sessions run the same launcher wrapper as a plain styled tab: it
+    // checks start.sh, and if it is damaged prints why *inside* the session
+    // (anything printed before attach is wiped by the redraw) and falls back.
+    let launcher = crate::nthome::styled_shell_command();
+    let (keeper_cmd, tmux_new, screen_new) = if styled {
         (
-            format!("if [ -r \"{START_SH}\" ]; then exec \"$k\" attach {kn} --cols {cols} --rows {rows} -- sh \"{START_SH}\"; fi\n  "),
-            format!("$( [ -r \"{START_SH}\" ] && echo \"sh {START_SH}\" )"),
-            " $( [ -r \"$s\" ] && echo sh \"$s\" )".to_string(),
+            format!("if [ -r \"{START_SH}\" ]; then exec \"$k\" attach {kn} --cols {cols} --rows {rows} -- {launcher}; fi\n  "),
+            format!(
+                "{{ if [ -r \"{START_SH}\" ]; then tmux new-session -d -s {tn} -x {cols} -y {rows} {lq}; else tmux new-session -d -s {tn} -x {cols} -y {rows}; fi; }}",
+                tn = sh_quote(&tmux_name(name)),
+                lq = sh_quote(&launcher),
+            ),
+            format!(
+                "if [ -r \"{START_SH}\" ]; then exec screen -S {n} {launcher}; fi\n  exec screen -S {n}",
+                n = sh_quote(name)
+            ),
         )
     } else {
-        (String::new(), String::new(), String::new())
+        (
+            String::new(),
+            format!("tmux new-session -d -s {tn} -x {cols} -y {rows}", tn = sh_quote(&tmux_name(name))),
+            format!("exec screen -S {}", sh_quote(name)),
+        )
     };
-    let tmux_new = if styled {
-        format!("tmux new-session -d -s {tn} -x {cols} -y {rows} {tmux_cmd}", tn = sh_quote(&tmux_name(name)))
-    } else {
-        format!("tmux new-session -d -s {tn} -x {cols} -y {rows}", tn = sh_quote(&tmux_name(name)))
-    };
-    let screen_new = if styled { format!("s=\"{START_SH}\"; exec screen -S {}{screen_cmd}", sh_quote(name)) } else { format!("exec screen -S {}", sh_quote(name)) };
     format!(
         "unset TMUX STY\n\
          {KEEPER}\n\
@@ -218,6 +227,123 @@ pub async fn kill(session: &SshSession, name: &str) -> Result<()> {
             c.map_or("unknown".into(), |c| c.to_string())
         ))),
     }
+}
+
+fn rename_script(old: &str, new: &str) -> String {
+    format!(
+        "{KEEPER}\n\
+         if [ -x \"$k\" ]; then\n\
+         \x20 \"$k\" rename {ko} {kn} 2>/dev/null\n\
+         \x20 case $? in 0) exit 0 ;; 1) exit 3 ;; 3) exit 5 ;; 2) exit 6 ;; 4) exit 7 ;; *) exit 4 ;; esac\n\
+         elif command -v tmux >/dev/null 2>&1; then\n\
+         \x20 tmux has-session -t {to} 2>/dev/null || exit 3\n\
+         \x20 tmux has-session -t {tn} 2>/dev/null && exit 5\n\
+         \x20 tmux rename-session -t {to} {tnew} 2>/dev/null || exit 4\n\
+         elif command -v screen >/dev/null 2>&1; then\n\
+         \x20 {find_new}\n\
+         \x20 [ -n \"$id\" ] && exit 5\n\
+         \x20 {find_old}\n\
+         \x20 [ -n \"$id\" ] || exit 3\n\
+         \x20 screen -S \"$id\" -X sessionname {new_q} >/dev/null 2>&1 || exit 4\n\
+         else\n\
+         \x20 exit 127\n\
+         fi\n\
+         exit 0\n",
+        ko = sh_quote(&keeper_name(old)),
+        kn = sh_quote(&keeper_name(new)),
+        to = tmux_target(old),
+        tn = tmux_target(new),
+        tnew = sh_quote(&tmux_name(new)),
+        find_new = screen_find(new),
+        find_old = screen_find(old),
+        new_q = sh_quote(new),
+    )
+}
+
+/// Renames session `old` to `new` (both must pass [`valid_name`]); fails if
+/// `new` is taken. One exec, same tool order as [`list`].
+pub async fn rename(session: &SshSession, old: &str, new: &str) -> Result<()> {
+    if !valid_name(old) || !valid_name(new) {
+        return Err(other("invalid session name"));
+    }
+    let (code, _) = session.exec_capture(&sh(&rename_script(old, new))).await?;
+    match code {
+        Some(0) => Ok(()),
+        Some(3) => Err(other(format!("no persistent session named {old}"))),
+        Some(5) => Err(other(format!("a session named {new} already exists"))),
+        Some(6) => Err(other("nanoTunnel's session keeper on this server is too old to rename; update it from \"nanoTunnel on this server\"")),
+        Some(7) => Err(other(format!("session {old} was started by an older session keeper and cannot be renamed"))),
+        Some(127) => Err(other("neither tmux nor screen is installed on this server")),
+        c => Err(other(format!(
+            "could not rename session {old} (exit {})",
+            c.map_or("unknown".into(), |c| c.to_string())
+        ))),
+    }
+}
+
+/// Lines a preview shows by default.
+pub const PEEK_LINES: u16 = 15;
+
+fn peek_script(name: &str, lines: u16) -> String {
+    format!(
+        "{KEEPER}\n\
+         if [ -x \"$k\" ]; then\n\
+         \x20 \"$k\" peek {kn} --lines {lines} 2>/dev/null\n\
+         \x20 case $? in 0) exit 0 ;; 1) exit 3 ;; *) exit 8 ;; esac\n\
+         elif command -v tmux >/dev/null 2>&1; then\n\
+         \x20 tmux has-session -t {t} 2>/dev/null || exit 3\n\
+         \x20 tmux capture-pane -p -t {pt} 2>/dev/null || exit 8\n\
+         elif command -v screen >/dev/null 2>&1; then\n\
+         \x20 {find}\n\
+         \x20 [ -n \"$id\" ] || exit 3\n\
+         \x20 h=\"$HOME/.nanotunnel\"; d=\"$h/run\"; mh=; md=\n\
+         \x20 [ -d \"$h\" ] || mh=1\n\
+         \x20 if [ ! -d \"$d\" ]; then (umask 077; mkdir -p \"$d\") || exit 8; md=1; fi\n\
+         \x20 f=\"$d/peek-$$.txt\"; rm -f \"$f\"\n\
+         \x20 screen -S \"$id\" -X hardcopy \"$f\" >/dev/null 2>&1; r=$?\n\
+         \x20 i=0; while [ $r = 0 ] && [ ! -s \"$f\" ] && [ $i -lt 20 ]; do sleep 0.1; i=$((i+1)); done\n\
+         \x20 [ -f \"$f\" ] && cat \"$f\" || r=8\n\
+         \x20 rm -f \"$f\"\n\
+         \x20 [ -n \"$md\" ] && rmdir \"$d\" 2>/dev/null\n\
+         \x20 [ -n \"$mh\" ] && rmdir \"$h\" 2>/dev/null\n\
+         \x20 [ $r = 0 ] || exit 8\n\
+         else\n\
+         \x20 exit 127\n\
+         fi\n\
+         exit 0\n",
+        kn = sh_quote(&keeper_name(name)),
+        t = tmux_target(name),
+        pt = tmux_option_target(name),
+        find = screen_find(name),
+    )
+}
+
+/// Plain text of session `name`'s screen, last `lines` non-blank rows, without
+/// attaching or resizing it. One exec per call (only on a user action: the
+/// app never polls this). nt-keeper reads its own screen model, tmux uses
+/// capture-pane, screen a hardcopy to a temp file in ~/.nanotunnel/run that
+/// is deleted right away (and the directories too if this created them).
+pub async fn peek(session: &SshSession, name: &str, lines: u16) -> Result<String> {
+    if !valid_name(name) {
+        return Err(other("invalid session name"));
+    }
+    let lines = lines.clamp(1, 200);
+    let (code, out) = session.exec_capture(&sh(&peek_script(name, lines))).await?;
+    match code {
+        Some(0) => Ok(last_lines(&String::from_utf8_lossy(&out), lines)),
+        Some(3) => Err(other(format!("no persistent session named {name}"))),
+        _ => Err(other("preview not available")),
+    }
+}
+
+/// Trailing spaces and blank rows below the content cut, last `n` rows kept.
+pub fn last_lines(text: &str, n: u16) -> String {
+    let mut rows: Vec<&str> = text.lines().map(str::trim_end).collect();
+    while rows.last().is_some_and(|r| r.is_empty()) {
+        rows.pop();
+    }
+    let start = rows.len().saturating_sub(usize::from(n));
+    rows[start..].join("\n")
 }
 
 fn other(msg: impl Into<String>) -> Error {
@@ -435,10 +561,11 @@ mod tests {
     fn keeper_first_and_styled() {
         let s = attach_script_ex("work.db", 100, 30, true);
         assert_quoted(&s, "work.db");
-        let k = s.find("\"$k\" attach 'work_db' --cols 100 --rows 30 -- sh \"$HOME/.nanotunnel/shell/start.sh\"").expect("styled keeper attach");
+        let k = s.find("\"$k\" attach 'work_db' --cols 100 --rows 30 -- sh -c ").expect("styled keeper attach");
         assert!(k < s.find("command -v tmux").unwrap(), "keeper before tmux");
         assert!(s.contains("exec \"$k\" attach 'work_db' --cols 100 --rows 30\n"), "plain keeper fallback");
-        assert!(s.contains("tmux new-session -d -s 'work_db' -x 100 -y 30 $( [ -r"));
+        assert!(s.contains("tmux new-session -d -s 'work_db' -x 100 -y 30 'sh -c "), "styled tmux runs the launcher wrapper");
+        assert!(s.contains("sh -n"), "launcher checked inside the session");
         let plain = attach_script("nt-1", 80, 24);
         assert!(!plain.contains("start.sh") && plain.contains("exec \"$k\" attach 'nt-1' --cols 80 --rows 24\n"));
         for st in [true, false] {
@@ -447,6 +574,75 @@ mod tests {
         }
         let o = std::process::Command::new("sh").args(["-n", "-c", LIST_SCRIPT]).output().unwrap();
         assert!(o.status.success());
+    }
+
+    #[test]
+    fn rename_and_peek_scripts() {
+        let r = rename_script("work.db", "nt-2");
+        assert_quoted(&r, "work.db");
+        assert_quoted(&r, "nt-2");
+        assert!(r.contains("\"$k\" rename 'work_db' 'nt-2'"));
+        assert!(r.contains("tmux rename-session -t '=work_db' 'nt-2'"));
+        assert!(r.contains("tmux has-session -t '=nt-2' 2>/dev/null && exit 5"));
+        assert!(r.contains("screen -S \"$id\" -X sessionname 'nt-2'"));
+        assert!(r.find("\"$k\" rename").unwrap() < r.find("command -v tmux").unwrap(), "keeper first");
+        let p = peek_script("work.db", 15);
+        assert_quoted(&p, "work.db");
+        assert!(p.contains("\"$k\" peek 'work_db' --lines 15"));
+        assert!(p.contains("tmux capture-pane -p -t '=work_db:'"));
+        assert!(p.contains("-X hardcopy \"$f\"") && p.contains("$HOME/.nanotunnel"));
+        assert!(!p.contains("set-option") && !p.contains("resize") && !p.contains("attach"));
+        for script in [r, p] {
+            let o = std::process::Command::new("sh").args(["-n", "-c", &script]).output().unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        }
+    }
+
+    /// The screen branch of the preview, with fake `tmux`-less PATH and a fake
+    /// `screen` that writes the hardcopy file: prints it, deletes it and the
+    /// directories it had to create, and leaves an existing ~/.nanotunnel alone.
+    #[test]
+    fn screen_peek_cleans_up() {
+        let base = std::env::temp_dir().join(format!("nt-peek-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let bin = base.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("screen");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh
+case \"$1\" in -ls) printf 'There is a screen on:\\n\\t77.nt-1\\t(Detached)\\n' ;;
+             -S) [ \"$2\" = 77.nt-1 ] && [ \"$4\" = hardcopy ] && printf 'top line   \\n$ ls\\n\\n\\n' > \"$5\" ;; esac\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Only sh's own tools + the fake screen: no tmux, no keeper.
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let run = |home: &std::path::Path| {
+            let script = peek_script("nt-1", 15).replace("command -v tmux", "false");
+            std::process::Command::new("sh").arg("-c").arg(&script).env("HOME", home).env("PATH", &path).output().unwrap()
+        };
+        let home = base.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let o = run(&home);
+        assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+        assert_eq!(last_lines(&String::from_utf8_lossy(&o.stdout), 15), "top line\n$ ls");
+        assert!(!home.join(".nanotunnel").exists(), "created dirs removed again");
+        std::fs::create_dir_all(home.join(".nanotunnel/run")).unwrap();
+        let o = run(&home);
+        assert_eq!(o.status.code(), Some(0));
+        assert!(home.join(".nanotunnel/run").is_dir(), "existing dirs kept");
+        assert_eq!(std::fs::read_dir(home.join(".nanotunnel/run")).unwrap().count(), 0, "temp file deleted");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn last_lines_trims() {
+        assert_eq!(last_lines("a  \nb\n\n  \n", 15), "a\nb");
+        assert_eq!(last_lines("1\n2\n3\n4\n", 2), "3\n4");
+        assert_eq!(last_lines("", 5), "");
+        assert_eq!(last_lines("\n\n", 5), "");
     }
 
     #[test]

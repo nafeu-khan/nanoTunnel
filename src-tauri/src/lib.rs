@@ -1,18 +1,34 @@
 //! Tauri shell: thin IPC layer over `ssh-core`. No business logic lives here,
 //! so the same crates can back the Android build.
 
+mod admin;
+mod ai;
 mod alerts;
+mod backup;
+#[cfg(target_os = "android")]
+mod android_jni;
+mod conn;
 mod cron;
 mod docker;
 mod files;
+mod ftp;
+mod keys;
+mod localfile;
 mod logs;
 mod migrate;
 mod nthome;
 mod persist;
 mod procs;
+mod rawterm;
+mod saf;
 mod secrets;
+mod serial;
 mod servers;
+mod serverio;
+mod snippets;
 mod sysinfo;
+mod telnet;
+mod updater;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -66,6 +82,8 @@ impl HostKeyPrompt for UiHostKeyPrompt {
 struct Registry {
     sessions: HashMap<String, SshSession>,
     terminals: HashMap<u64, TerminalInput>,
+    /// Telnet and serial terminals (rawterm.rs), same id space as `terminals`.
+    raw_terms: HashMap<u64, rawterm::RawInput>,
     monitors: HashMap<String, MonitorHandle>,
     /// tunnel id → (server id, running tunnel). Dropping a Tunnel stops it.
     tunnels: HashMap<u64, (String, ssh_core::tunnel::Tunnel)>,
@@ -107,7 +125,9 @@ async fn ssh_connect(
     };
     let s = SshSession::connect_via(&opts, kh, state.prompt.clone(), jump.as_ref()).await.map_err(|e| e.to_string())?;
     let label = s.label().to_string();
-    state.reg.lock().unwrap().sessions.insert(server_id, s);
+    state.reg.lock().unwrap().sessions.insert(server_id.clone(), s.clone());
+    // Tells the UI if this connection drops on its own (auto-reconnect).
+    conn::watch_drop(app, server_id, s);
     Ok(label)
 }
 
@@ -177,13 +197,15 @@ async fn terminal_open(
 
 #[tauri::command]
 async fn terminal_write(state: State<'_, AppState>, id: u64, data: String) -> CmdResult<()> {
-    let t = state.reg.lock().unwrap().terminals.get(&id).cloned().ok_or("no such terminal")?;
+    let t = state.reg.lock().unwrap().terminals.get(&id).cloned();
+    let Some(t) = t else { return rawterm::get(&state, id).ok_or("no such terminal")?.write(data.as_bytes()).await };
     t.write(data.as_bytes()).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn terminal_resize(state: State<'_, AppState>, id: u64, cols: u32, rows: u32) -> CmdResult<()> {
-    let t = state.reg.lock().unwrap().terminals.get(&id).cloned().ok_or("no such terminal")?;
+    let t = state.reg.lock().unwrap().terminals.get(&id).cloned();
+    let Some(t) = t else { return rawterm::get(&state, id).ok_or("no such terminal")?.resize(cols, rows).await };
     t.resize(cols, rows).await.map_err(|e| e.to_string())
 }
 
@@ -192,6 +214,8 @@ async fn terminal_close(state: State<'_, AppState>, id: u64) -> CmdResult<()> {
     let t = state.reg.lock().unwrap().terminals.remove(&id);
     if let Some(t) = t {
         let _ = t.close().await;
+    } else if let Some(t) = rawterm::remove(&state, id) {
+        t.close().await;
     }
     Ok(())
 }
@@ -242,7 +266,7 @@ struct TunnelEntry {
 #[tauri::command]
 async fn tunnel_start(state: State<'_, AppState>, server_id: String, spec: ssh_core::tunnel::TunnelSpec) -> CmdResult<TunnelEntry> {
     let s = session(&state, &server_id)?;
-    let t = s.forward_local(spec).await.map_err(|e| e.to_string())?;
+    let t = s.start_tunnel(spec).await.map_err(|e| e.to_string())?;
     let id = state.next_term.fetch_add(1, Ordering::Relaxed);
     let status = t.status();
     state.reg.lock().unwrap().tunnels.insert(id, (server_id, t));
@@ -276,7 +300,11 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        // Opens links clicked in the terminal in the system browser (http/https/mailto only).
+        .plugin(tauri_plugin_opener::init())
         .manage(procs::ProcsState::default())
+        .manage(ai::AiState::default())
+        .manage(ftp::FtpState::default())
         .setup(|app| {
             app.manage(AppState {
                 reg: Mutex::new(Registry::default()),
@@ -287,6 +315,7 @@ pub fn run() {
                 }),
                 next_term: AtomicU64::new(1),
             });
+            updater::setup(app)?;
             Ok(())
         })
         // Native minimize detection. The webview's `visibilitychange` is not
@@ -305,11 +334,20 @@ pub fn run() {
             terminal_write,
             terminal_resize,
             terminal_close,
+            telnet::telnet_open,
+            serial::serial_open,
+            serial::serial_list_ports,
             monitor_start,
             monitor_mode,
             monitor_stop,
             servers::servers_load,
             servers::servers_save,
+            snippets::snippets_load,
+            snippets::snippets_save,
+            snippets::snippets_import,
+            snippets::snippets_write_file,
+            snippets::broadcast_start,
+            snippets::broadcast_stop,
             secrets::secrets_available,
             secrets::secret_get,
             secrets::secret_set,
@@ -323,6 +361,25 @@ pub fn run() {
             files::files_write_text,
             files::files_download,
             files::files_upload,
+            files::files_remove_many,
+            files::files_move_many,
+            files::files_download_many,
+            ftp::ftp_connect,
+            ftp::ftp_trust_cert,
+            ftp::ftp_disconnect,
+            ftp::ftp_list,
+            ftp::ftp_is_dir,
+            ftp::ftp_mkdir,
+            ftp::ftp_rename,
+            ftp::ftp_remove,
+            ftp::ftp_chmod,
+            ftp::ftp_read_text,
+            ftp::ftp_write_text,
+            ftp::ftp_download,
+            ftp::ftp_upload,
+            ftp::ftp_remove_many,
+            ftp::ftp_move_many,
+            ftp::ftp_download_many,
             files::ssh_config_import,
             tunnel_start,
             tunnel_stop,
@@ -333,6 +390,14 @@ pub fn run() {
             sysinfo::sysinfo_kill,
             sysinfo::sysinfo_services,
             sysinfo::sysinfo_service_status,
+            admin::sudo_status,
+            admin::sudo_set_password,
+            admin::sudo_forget,
+            admin::admin_service_action,
+            admin::admin_disk_usage,
+            admin::admin_updates_check,
+            admin::admin_updates_run,
+            admin::admin_firewall,
             docker::docker_status,
             docker::docker_containers,
             docker::docker_stats,
@@ -370,14 +435,37 @@ pub fn run() {
             alerts::alerts_server_status,
             alerts::alerts_server_test,
             procs::procs_sample,
+            ai::ai_key_status,
+            ai::ai_key_set,
+            ai::ai_key_delete,
+            ai::ai_redact,
+            ai::ai_ask,
+            ai::ai_cancel,
             procs::procs_stop,
             persist::persist_list,
             persist::persist_kill,
+            persist::persist_rename,
+            persist::persist_peek,
             nthome::nthome_status,
             nthome::nthome_install,
             nthome::nthome_configure,
             nthome::nthome_remove,
             nthome::nthome_themes,
+            keys::keys_list,
+            keys::keys_generate,
+            keys::keys_server_list,
+            keys::keys_server_install,
+            keys::keys_server_remove,
+            backup::backup_export,
+            backup::backup_preview,
+            backup::backup_import,
+            localfile::local_write_text,
+            serverio::servers_file_preview,
+            serverio::servers_export_file,
+            saf::files_download_android,
+            updater::update_support,
+            updater::update_check,
+            updater::update_install,
         ])
         .build(tauri::generate_context!())
         .expect("error while building nanoTunnel");

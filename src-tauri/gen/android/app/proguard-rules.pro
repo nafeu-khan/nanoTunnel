@@ -19,3 +19,8 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# nanoTunnel: called from Rust over JNI by name (src-tauri/src/android_jni.rs), so R8 must not
+# remove or rename them.
+-keep class com.nanotunnel.app.SecureStore { *; }
+-keep class com.nanotunnel.app.SafFiles { *; }
