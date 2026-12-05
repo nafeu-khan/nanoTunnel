@@ -1,0 +1,628 @@
+{
+  "name": "nanotunnel-vscode",
+  "displayName": "nanoTunnel",
+  "description": "Remote explorer for your servers: SSH terminals, SFTP files, tunnels and a live dashboard, with an encrypted local-only vault.",
+  "version": "0.1.0",
+  "publisher": "nanotunnel",
+  "license": "SEE LICENSE IN LICENSE",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "ssh",
+    "sftp",
+    "remote",
+    "tunnel",
+    "explorer"
+  ],
+  "extensionKind": [
+    "ui"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onFileSystem:nanotunnel",
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": true
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "nanotunnel.server.add",
+        "title": "Add Server…",
+        "category": "nanoTunnel",
+        "icon": "$(add)"
+      },
+      {
+        "command": "nanotunnel.server.edit",
+        "title": "Edit Server…",
+        "category": "nanoTunnel",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "nanotunnel.server.duplicate",
+        "title": "Duplicate Server",
+        "category": "nanoTunnel"
+      },
+      {
+        "command": "nanotunnel.server.delete",
+        "title": "Delete Server…",
+        "category": "nanoTunnel",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "nanotunnel.server.connect",
+        "title": "Connect",
+        "category": "nanoTunnel",
+        "icon": "$(debug-start)"
+      },
+      {
+        "command": "nanotunnel.server.disconnect",
+        "title": "Disconnect",
+        "category": "nanoTunnel",
+        "icon": "$(debug-disconnect)"
+      },
+      {
+        "command": "nanotunnel.server.copyHost",
+        "title": "Copy Host",
+        "category": "nanoTunnel"
+      },
+      {
+        "command": "nanotunnel.refresh",
+        "title": "Refresh Servers",
+        "category": "nanoTunnel",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "nanotunnel.vault.lock",
+        "title": "Lock Vault",
+        "category": "nanoTunnel",
+        "icon": "$(lock)"
+      },
+      {
+        "command": "nanotunnel.vault.unlock",
+        "title": "Unlock Vault",
+        "category": "nanoTunnel",
+        "icon": "$(unlock)"
+      },
+      {
+        "command": "nanotunnel.vault.setPassphrase",
+        "title": "Set Master Passphrase…",
+        "category": "nanoTunnel"
+      },
+      {
+        "command": "nanotunnel.vault.removePassphrase",
+        "title": "Remove Master Passphrase…",
+        "category": "nanoTunnel"
+      },
+      {
+        "command": "nanotunnel.vault.reset",
+        "title": "Reset Vault (Delete All Servers)…",
+        "category": "nanoTunnel"
+      },
+      {
+        "command": "nanotunnel.hostKeys.forget",
+        "title": "Forget Host Key…",
+        "category": "nanoTunnel"
+      },
+      {
+        "command": "nanotunnel.terminal.new",
+        "title": "New Terminal",
+        "category": "nanoTunnel",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "nanotunnel.terminal.attachPersistent",
+        "title": "Attach Persistent Session…",
+        "category": "nanoTunnel",
+        "icon": "$(debug-disconnect)"
+      },
+      {
+        "command": "nanotunnel.files.openFolder",
+        "title": "Open Remote Folder…",
+        "category": "nanoTunnel",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "nanotunnel.files.download",
+        "title": "Download…",
+        "category": "nanoTunnel"
+      },
+      {
+        "command": "nanotunnel.files.upload",
+        "title": "Upload Files…",
+        "category": "nanoTunnel"
+      },
+      {
+        "command": "nanotunnel.files.uploadFolder",
+        "title": "Upload Folder…",
+        "category": "nanoTunnel"
+      },
+      {
+        "command": "nanotunnel.files.copyRemotePath",
+        "title": "Copy Remote Path",
+        "category": "nanoTunnel"
+      },
+      {
+        "command": "nanotunnel.files.openTerminalHere",
+        "title": "Open Terminal Here",
+        "category": "nanoTunnel",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "nanotunnel.files.refresh",
+        "title": "Refresh Remote Files",
+        "category": "nanoTunnel",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "nanotunnel.tunnels.add",
+        "title": "Add Tunnel…",
+        "category": "nanoTunnel",
+        "icon": "$(add)"
+      },
+      {
+        "command": "nanotunnel.tunnels.show",
+        "title": "Show Tunnels",
+        "category": "nanoTunnel"
+      },
+      {
+        "command": "nanotunnel.tunnels.start",
+        "title": "Start Tunnel",
+        "category": "nanoTunnel",
+        "icon": "$(debug-start)"
+      },
+      {
+        "command": "nanotunnel.tunnels.stop",
+        "title": "Stop Tunnel",
+        "category": "nanoTunnel",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "nanotunnel.tunnels.delete",
+        "title": "Delete Tunnel…",
+        "category": "nanoTunnel",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "nanotunnel.tunnels.copyAddress",
+        "title": "Copy Local Address",
+        "category": "nanoTunnel",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "nanotunnel.tunnels.openInBrowser",
+        "title": "Open in Browser",
+        "category": "nanoTunnel",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "nanotunnel.tunnels.toggleAutoStart",
+        "title": "Toggle Start on Connect",
+        "category": "nanoTunnel"
+      },
+      {
+        "command": "nanotunnel.tunnels.refresh",
+        "title": "Refresh Tunnels",
+        "category": "nanoTunnel",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "nanotunnel.dashboard.open",
+        "title": "Open Dashboard",
+        "category": "nanoTunnel",
+        "icon": "$(pulse)"
+      },
+      {
+        "command": "nanotunnel.remoteSsh.openFolder",
+        "title": "Open Folder in Remote-SSH…",
+        "category": "nanoTunnel",
+        "icon": "$(remote)"
+      },
+      {
+        "command": "nanotunnel.remoteSsh.restoreConfig",
+        "title": "Restore Remote-SSH config",
+        "category": "nanoTunnel"
+      },
+      {
+        "command": "nanotunnel.agent.status",
+        "title": "Show SSH agent status",
+        "category": "nanoTunnel"
+      },
+      {
+        "command": "nanotunnel.agent.stop",
+        "title": "Stop SSH agent",
+        "category": "nanoTunnel"
+      },
+      {
+        "command": "nanotunnel.importExport.menu",
+        "title": "Import / Export…",
+        "category": "nanoTunnel",
+        "icon": "$(arrow-swap)"
+      }
+    ],
+    "configuration": {
+      "title": "nanoTunnel",
+      "properties": {
+        "nanotunnel.vault.autoLockMinutes": {
+          "type": "number",
+          "default": 30,
+          "minimum": 0,
+          "scope": "application",
+          "ignoreSync": true,
+          "description": "Lock the vault after this many idle minutes (0 = never). With a master passphrase you are asked for it again after locking."
+        },
+        "nanotunnel.agent.confirmEachUse": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Ask before the nanoTunnel ssh-agent signs anything with a vault key (each Remote-SSH login or reconnect).",
+          "scope": "application"
+        },
+        "nanotunnel.agent.keepRunning": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Keep the nanoTunnel ssh-agent running while the vault is unlocked, serving **all** vault keys, even without a Remote-SSH hand-off. Off: it runs only for hand-offs. It always stops when the vault locks or the window closes.",
+          "scope": "application"
+        }
+      }
+    },
+    "menus": {
+      "view/item/context": [
+        {
+          "command": "nanotunnel.server.connect",
+          "when": "view == nanotunnel.servers && viewItem =~ /^server\\.(disconnected|error)$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "nanotunnel.terminal.new",
+          "when": "view == nanotunnel.servers && viewItem == server.connected",
+          "group": "inline@1"
+        },
+        {
+          "command": "nanotunnel.server.disconnect",
+          "when": "view == nanotunnel.servers && viewItem == server.connected",
+          "group": "inline@2"
+        },
+        {
+          "command": "nanotunnel.server.connect",
+          "when": "view == nanotunnel.servers && viewItem =~ /^server\\.(disconnected|error)$/",
+          "group": "1_conn@1"
+        },
+        {
+          "command": "nanotunnel.server.disconnect",
+          "when": "view == nanotunnel.servers && viewItem =~ /^server\\.(connected|connecting)$/",
+          "group": "1_conn@2"
+        },
+        {
+          "command": "nanotunnel.terminal.new",
+          "when": "view == nanotunnel.servers && viewItem =~ /^server\\./",
+          "group": "2_open@1"
+        },
+        {
+          "command": "nanotunnel.terminal.attachPersistent",
+          "when": "view == nanotunnel.servers && viewItem =~ /^server\\./",
+          "group": "2_open@2"
+        },
+        {
+          "command": "nanotunnel.files.openFolder",
+          "when": "view == nanotunnel.servers && viewItem =~ /^server\\./",
+          "group": "2_open@3"
+        },
+        {
+          "command": "nanotunnel.remoteSsh.openFolder",
+          "when": "view == nanotunnel.servers && viewItem =~ /^server\\./",
+          "group": "2_open@4"
+        },
+        {
+          "command": "nanotunnel.dashboard.open",
+          "when": "view == nanotunnel.servers && viewItem == server.connected",
+          "group": "2_open@5"
+        },
+        {
+          "command": "nanotunnel.server.edit",
+          "when": "view == nanotunnel.servers && viewItem =~ /^server\\./",
+          "group": "3_edit@1"
+        },
+        {
+          "command": "nanotunnel.server.duplicate",
+          "when": "view == nanotunnel.servers && viewItem =~ /^server\\./",
+          "group": "3_edit@2"
+        },
+        {
+          "command": "nanotunnel.server.copyHost",
+          "when": "view == nanotunnel.servers && viewItem =~ /^server\\./",
+          "group": "3_edit@3"
+        },
+        {
+          "command": "nanotunnel.server.delete",
+          "when": "view == nanotunnel.servers && viewItem =~ /^server\\./",
+          "group": "9_delete@1"
+        },
+        {
+          "command": "nanotunnel.terminal.new",
+          "when": "view == nanotunnel.servers && viewItem == terminals",
+          "group": "inline@1"
+        },
+        {
+          "command": "nanotunnel.terminal.attachPersistent",
+          "when": "view == nanotunnel.servers && viewItem == terminals",
+          "group": "inline@2"
+        },
+        {
+          "command": "nanotunnel.tunnels.add",
+          "when": "view == nanotunnel.tunnels && viewItem == nanotunnel.tunnelServer",
+          "group": "inline@1"
+        },
+        {
+          "command": "nanotunnel.dashboard.open",
+          "when": "view == nanotunnel.tunnels && viewItem == nanotunnel.tunnelServer",
+          "group": "inline@2"
+        },
+        {
+          "command": "nanotunnel.tunnels.start",
+          "when": "view == nanotunnel.tunnels && viewItem =~ /^nanotunnel\\.tunnel\\.stopped/",
+          "group": "inline@1"
+        },
+        {
+          "command": "nanotunnel.tunnels.stop",
+          "when": "view == nanotunnel.tunnels && viewItem =~ /^nanotunnel\\.tunnel\\.(running|starting)/",
+          "group": "inline@1"
+        },
+        {
+          "command": "nanotunnel.tunnels.openInBrowser",
+          "when": "view == nanotunnel.tunnels && viewItem =~ /^nanotunnel\\.tunnel\\.running\\.local\\.http/",
+          "group": "inline@2"
+        },
+        {
+          "command": "nanotunnel.tunnels.copyAddress",
+          "when": "view == nanotunnel.tunnels && viewItem =~ /^nanotunnel\\.tunnel\\./",
+          "group": "inline@3"
+        },
+        {
+          "command": "nanotunnel.tunnels.start",
+          "when": "view == nanotunnel.tunnels && viewItem =~ /^nanotunnel\\.tunnel\\.stopped/",
+          "group": "1_run@1"
+        },
+        {
+          "command": "nanotunnel.tunnels.stop",
+          "when": "view == nanotunnel.tunnels && viewItem =~ /^nanotunnel\\.tunnel\\.(running|starting)/",
+          "group": "1_run@2"
+        },
+        {
+          "command": "nanotunnel.tunnels.openInBrowser",
+          "when": "view == nanotunnel.tunnels && viewItem =~ /^nanotunnel\\.tunnel\\.running\\.local/",
+          "group": "1_run@3"
+        },
+        {
+          "command": "nanotunnel.tunnels.copyAddress",
+          "when": "view == nanotunnel.tunnels && viewItem =~ /^nanotunnel\\.tunnel\\./",
+          "group": "2_copy@1"
+        },
+        {
+          "command": "nanotunnel.tunnels.toggleAutoStart",
+          "when": "view == nanotunnel.tunnels && viewItem =~ /^nanotunnel\\.tunnel\\./",
+          "group": "3_config@1"
+        },
+        {
+          "command": "nanotunnel.tunnels.delete",
+          "when": "view == nanotunnel.tunnels && viewItem =~ /^nanotunnel\\.tunnel\\./",
+          "group": "9_delete@1"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "nanotunnel.files.openTerminalHere",
+          "when": "resourceScheme == nanotunnel",
+          "group": "navigation@90"
+        },
+        {
+          "command": "nanotunnel.files.download",
+          "when": "resourceScheme == nanotunnel",
+          "group": "5_cutcopypaste@90"
+        },
+        {
+          "command": "nanotunnel.files.upload",
+          "when": "resourceScheme == nanotunnel && explorerResourceIsFolder",
+          "group": "5_cutcopypaste@91"
+        },
+        {
+          "command": "nanotunnel.files.uploadFolder",
+          "when": "resourceScheme == nanotunnel && explorerResourceIsFolder",
+          "group": "5_cutcopypaste@92"
+        },
+        {
+          "command": "nanotunnel.files.copyRemotePath",
+          "when": "resourceScheme == nanotunnel",
+          "group": "6_copypath@90"
+        },
+        {
+          "command": "nanotunnel.files.refresh",
+          "when": "resourceScheme == nanotunnel && explorerResourceIsFolder",
+          "group": "7_modification@90"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "nanotunnel.server.add",
+          "when": "view == nanotunnel.servers",
+          "group": "navigation@1"
+        },
+        {
+          "command": "nanotunnel.refresh",
+          "when": "view == nanotunnel.servers",
+          "group": "navigation@2"
+        },
+        {
+          "command": "nanotunnel.importExport.menu",
+          "when": "view == nanotunnel.servers",
+          "group": "navigation@3"
+        },
+        {
+          "command": "nanotunnel.vault.lock",
+          "when": "view == nanotunnel.servers && nanotunnel.vaultUnlocked",
+          "group": "navigation@4"
+        },
+        {
+          "command": "nanotunnel.vault.setPassphrase",
+          "when": "view == nanotunnel.servers",
+          "group": "2_vault@1"
+        },
+        {
+          "command": "nanotunnel.vault.removePassphrase",
+          "when": "view == nanotunnel.servers",
+          "group": "2_vault@2"
+        },
+        {
+          "command": "nanotunnel.hostKeys.forget",
+          "when": "view == nanotunnel.servers",
+          "group": "2_vault@3"
+        },
+        {
+          "command": "nanotunnel.terminal.attachPersistent",
+          "when": "view == nanotunnel.servers",
+          "group": "1_term@1"
+        },
+        {
+          "command": "nanotunnel.tunnels.add",
+          "when": "view == nanotunnel.tunnels",
+          "group": "navigation@1"
+        },
+        {
+          "command": "nanotunnel.tunnels.refresh",
+          "when": "view == nanotunnel.tunnels",
+          "group": "navigation@2"
+        },
+        {
+          "command": "nanotunnel.files.refresh",
+          "when": "view == workbench.explorer.fileView && nanotunnel.files.hasRemoteFolder",
+          "group": "navigation@90"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "nanotunnel.tunnels.show",
+          "when": "false"
+        },
+        {
+          "command": "nanotunnel.tunnels.refresh",
+          "when": "false"
+        },
+        {
+          "command": "nanotunnel.files.download",
+          "when": "resourceScheme == nanotunnel"
+        },
+        {
+          "command": "nanotunnel.files.upload",
+          "when": "resourceScheme == nanotunnel"
+        },
+        {
+          "command": "nanotunnel.files.uploadFolder",
+          "when": "resourceScheme == nanotunnel"
+        },
+        {
+          "command": "nanotunnel.files.copyRemotePath",
+          "when": "resourceScheme == nanotunnel"
+        },
+        {
+          "command": "nanotunnel.files.openTerminalHere",
+          "when": "resourceScheme == nanotunnel"
+        },
+        {
+          "command": "nanotunnel.files.refresh",
+          "when": "nanotunnel.files.hasRemoteFolder || resourceScheme == nanotunnel"
+        }
+      ]
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "nanotunnel",
+          "title": "nanoTunnel",
+          "icon": "media/nanotunnel.svg"
+        }
+      ]
+    },
+    "views": {
+      "nanotunnel": [
+        {
+          "id": "nanotunnel.servers",
+          "name": "Servers",
+          "icon": "media/nanotunnel.svg",
+          "contextualTitle": "nanoTunnel"
+        },
+        {
+          "id": "nanotunnel.tunnels",
+          "name": "Tunnels",
+          "icon": "$(plug)",
+          "contextualTitle": "nanoTunnel"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "nanotunnel.servers",
+        "contents": "No servers yet.\n[Add Server](command:nanotunnel.server.add)\n[Import](command:nanotunnel.importExport.menu)\nServers, passwords and keys are kept in an encrypted vault on this computer only."
+      },
+      {
+        "view": "nanotunnel.tunnels",
+        "contents": "No tunnels yet. Forward a port (-L), expose a local port on a server (-R) or start a SOCKS5 proxy (-D).\n[Add Tunnel](command:nanotunnel.tunnels.add)"
+      }
+    ],
+    "terminal": {
+      "profiles": [
+        {
+          "id": "nanotunnel.ssh",
+          "title": "nanoTunnel SSH",
+          "icon": "remote"
+        }
+      ]
+    },
+    "resourceLabelFormatters": [
+      {
+        "scheme": "nanotunnel",
+        "formatting": {
+          "label": "${path}",
+          "separator": "/",
+          "tildify": false,
+          "workspaceSuffix": "nanoTunnel"
+        }
+      }
+    ]
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "vscode:uninstall": "node ./scripts/uninstall.js",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "node esbuild.mjs && node test-e2e/build.mjs && xvfb-run -a node out-e2e/runTest.js",
+    "package": "vsce package --no-dependencies"
+  },
+  "dependencies": {
+    "hash-wasm": "4.13.0",
+    "ssh2": "1.17.0"
+  },
+  "devDependencies": {
+    "@types/mocha": "10.0.10",
+    "@types/node": "20.19.43",
+    "@types/ssh2": "1.15.6",
+    "@types/vscode": "1.90.0",
+    "@vscode/test-electron": "3.1.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "mocha": "11.8.0",
+    "typescript": "7.0.2",
+    "vitest": "4.1.12"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nafeu-khan/nanoTunnel.git"
+  }
+}

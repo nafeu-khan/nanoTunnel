@@ -7,6 +7,7 @@ import { I } from "../icons";
 import { promptText, showMessage } from "../promptText";
 import { useStore } from "../store";
 import { Modal } from "./Dialogs";
+import { InfoTip } from "./InfoTip";
 import { openKeyManager } from "./KeyManager";
 import { backupApi, BackupPreview, ImportMode } from "./keysBackupApi";
 import "./keys.css";
@@ -103,7 +104,12 @@ export function KeysBackupSection({ onCloseSettings }: { onCloseSettings: () => 
 
   return (
     <section>
-      <h3>SSH keys &amp; backup</h3>
+      <h3>
+        SSH keys &amp; backup
+        <InfoTip label="About backups">
+          One <code>.ntbackup</code> file, encrypted with your passphrase (Argon2id + AES-256-GCM). Saved passwords are only included when the box is ticked.
+        </InfoTip>
+      </h3>
       <div className="backup-row">
         <button onClick={() => (onCloseSettings(), openKeyManager())}><I n="key" /> SSH keys…</button>
         <button disabled={busy} onClick={() => void doExport()}><I n="save" /> Back up servers…</button>
@@ -113,7 +119,6 @@ export function KeysBackupSection({ onCloseSettings }: { onCloseSettings: () => 
         <input type="checkbox" checked={withSecrets} onChange={(e) => setWithSecrets(e.target.checked)} />
         Include saved passwords in the backup
       </label>
-      <p className="sub">One <code>.ntbackup</code> file, encrypted with your passphrase (Argon2id + AES-256-GCM). Saved passwords are only included when the box is ticked.</p>
     </section>
   );
 }

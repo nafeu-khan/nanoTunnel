@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { errorText } from "../../api";
 import { ask } from "../../ask";
 import { Modal } from "../../components/Dialogs";
+import { InfoTip } from "../../components/InfoTip";
 import { I } from "../../icons";
 import { showMessage } from "../../promptText";
 import { useStore } from "../../store";
@@ -142,7 +143,11 @@ export function SnippetsPanel({ serverId, onClose }: { serverId?: string | null;
             Show {hidden} snippet{hidden > 1 ? "s" : ""} meant for other servers</label>
         )}
         <span className="grow" />
-        <span className="hint">Variables: <code>{"{name}"}</code> or <code>{"{name:default}"}</code> · stored on this computer only</span>
+        <span className="hint">Local snippets
+          <InfoTip label="About snippets">
+            Use <code>{"{name}"}</code> or <code>{"{name:default}"}</code> for values to fill in before running. Snippets are stored on this computer only.
+          </InfoTip>
+        </span>
       </div>
       {editing && (
         <SnippetForm initial={editing === "new" ? undefined : editing} defaultServer={serverId} onClose={() => setEditing(null)}
@@ -188,7 +193,8 @@ function SnippetForm({ initial, defaultServer, onSave, onClose }: {
         </label>
         <p className="hint">{vars.length
           ? <>Asks for: {vars.map((v) => <code key={v.name}>{v.def ? `${v.name} (${v.def})` : v.name}</code>)}</>
-          : <>Use <code>{"{name}"}</code> or <code>{"{name:default}"}</code> for values to fill in before running.</>}</p>
+          : <>Variables: <code>{"{name}"}</code> or <code>{"{name:default}"}</code>
+            <InfoTip label="About variables">You fill in these values before the snippet runs.</InfoTip></>}</p>
         <label>Description<input value={s.description ?? ""} onChange={(e) => setS({ ...s, description: e.target.value })} placeholder="optional" /></label>
         <label>Tags<input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="docker, web (comma separated)" /></label>
         <div className="snp-scope">

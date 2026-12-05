@@ -11,6 +11,7 @@ import { useStore } from "../../store";
 import { hasTerminal, sendToTerminal } from "../../termBus";
 import { aiApi, AiEvent, DEFAULT_MODEL, MODELS, openAi, osOf, readTerminal, Turn, useAiPanel, useAiPrefs } from "./api";
 import "./ai.css";
+import { InfoTip } from "../../components/InfoTip";
 
 const PRIVACY =
   "Nothing is sent automatically. When you press Send, nanoTunnel sends your question, the text in the " +
@@ -49,8 +50,9 @@ export function AiSettingsSection() {
   };
   return (
     <section className="ai-settings">
-      <h3>AI helper <span className="sub">{enabled ? "on" : "off"}</span></h3>
-      <p className="sub">{PRIVACY}</p>
+      <h3>AI helper <span className="sub">{enabled ? "on" : "off"}</span>
+        <InfoTip label="AI helper privacy">{PRIVACY}</InfoTip></h3>
+      <p className="sub">Sends only when you press Send; your own API key.</p>
       <div className="ai-settings-row">
         {enabled ? (
           <>
@@ -285,7 +287,8 @@ export function AiPanel() {
         <header className="ai-head">
           <div className="ai-title">
             <b><I n="bolt" /> AI helper</b>
-            <span className="sub">{serverName ?? "no server"} · {os ?? "OS unknown (open the System view once to include it)"} · {model}</span>
+            {!os && <InfoTip label="About the server OS">Open the System view once so the server's OS is included with your questions.</InfoTip>}
+            <span className="sub">{serverName ?? "no server"} · {os ?? "OS unknown"} · {model}</span>
           </div>
           {turns.length > 0 && <button onClick={newChat} title="Forget this conversation">New</button>}
           <button className="link" onClick={p.close} aria-label="Close"><I n="close" /></button>
@@ -293,16 +296,21 @@ export function AiPanel() {
 
         {enabled === false ? (
           <div className="ai-off">
-            <p>The AI helper is off. It answers questions about commands and terminal output using Anthropic's Claude API with your own API key.</p>
-            <p className="sub">{PRIVACY}</p>
+            <p>The AI helper is off.
+              <InfoTip label="About the AI helper">
+                It answers questions about commands and terminal output using Anthropic's Claude API with your own API key. {PRIVACY}
+              </InfoTip>
+            </p>
             <button className="primary" onClick={() => void enterKey()}><I n="key" /> Add Anthropic API key…</button>
           </div>
         ) : (
           <>
             <div className="ai-log">
               {turns.length === 0 && !busy && (
-                <p className="sub ai-hint">Ask about a command or an error, e.g. “how do I find which process uses port 443?”.
-                  Commands in answers get Insert and Run buttons; Run always asks first.</p>
+                <p className="sub ai-hint">Ask about a command or an error.
+                  <InfoTip label="How to use the AI helper">
+                    E.g. “how do I find which process uses port 443?”. Commands in answers get Insert and Run buttons; Run always asks first.
+                  </InfoTip></p>
               )}
               {turns.map((t, i) => t.role === "user"
                 ? <div key={i} className="ai-q">{t.text.replace(/^Server OS: .*\n\n/, "").replace(/<terminal>\n[\s\S]*?\n<\/terminal>\n\n/, "[terminal text] ")}</div>
@@ -324,7 +332,10 @@ export function AiPanel() {
               <textarea className="ai-ctx" value={p.context} spellCheck={false} placeholder="Nothing: only the question is sent."
                 onChange={(e) => p.set({ context: e.target.value })} rows={p.context ? 7 : 2} />
               <p className="sub ai-redact">
-                {redactNote ? `${redactNote} ` : ""}Passwords, tokens, private keys and AWS keys are replaced with [redacted] before sending.
+                {redactNote ? `${redactNote} ` : ""}Secrets are redacted before sending.
+                <InfoTip label="What is redacted">
+                  Lines with passwords or tokens, private key blocks and AWS keys are replaced with [redacted] before sending.
+                </InfoTip>
               </p>
               <textarea ref={qRef} className="ai-question" value={p.question} rows={2}
                 placeholder={p.context ? "Question (empty = explain this output)" : "Ask a question…"}

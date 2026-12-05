@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { errorText, ServerProfile } from "../../api";
 import { useStore } from "../../store";
+import { InfoTip } from "../../components/InfoTip";
 import {
   alertsApi,
   AlertStatus,
@@ -194,17 +195,23 @@ export function AlertsView({ server }: { server: ServerProfile }) {
         <div className="al-notes">
           {appOn && (
             <p>
-              <span className="nf c-cyan">{G.app}</span> <b>In app</b>: rules run on the samples the app already takes, so the server does no extra work.{" "}
-              {per?.mode
-                ? "Because you chose it for this server, it keeps 15 s background sampling (5 SFTP reads, no processes) while the window is minimized instead of pausing."
-                : "Following the global default, monitoring still pauses while the window is minimized (no alerts then). Pick In app or Both here to keep watching this server while minimized."}{" "}
-              Alerts stop when the app is closed.
+              <span className="nf c-cyan">{G.app}</span> <b>In app</b>: no extra server load; stops when the app closes.
+              <InfoTip label="About in-app alerts">
+                Rules run on the samples the app already takes, so the server does no extra work.{" "}
+                {per?.mode
+                  ? "Because you chose it for this server, it keeps 15 s background sampling (5 SFTP reads, no processes) while the window is minimized instead of pausing."
+                  : "Following the global default, monitoring still pauses while the window is minimized (no alerts then). Pick In app or Both here to keep watching this server while minimized."}{" "}
+                Alerts stop when the app is closed.
+              </InfoTip>
             </p>
           )}
           {serverOn && (
             <p>
-              <span className="nf c-purple">{G.cloud}</span> <b>On server</b>: a small <code>sh</code> script runs from cron every {interval} min and posts to your channels, even
-              with the app closed. Costs one short shell run per interval (CPU check samples for 1 s). Needs cron and curl or wget.
+              <span className="nf c-purple">{G.cloud}</span> <b>On server</b>: cron script every {interval} min, works with app closed.
+              <InfoTip label="About on-server alerts">
+                A small <code>sh</code> script runs from cron every {interval} min and posts to your channels, even with the app closed.
+                Costs one short shell run per interval (CPU check samples for 1 s). Needs cron and curl or wget.
+              </InfoTip>
             </p>
           )}
           {mode === "off" && <p className="muted">Alerts are off for this server.</p>}
@@ -238,8 +245,11 @@ export function AlertsView({ server }: { server: ServerProfile }) {
             onChange={(k, r) => patchServer((p) => ({ ...p, rules: { ...p.rules, [k]: r } }))}
           />
           <p className="al-foot">
-            Cooldown {s.global.cooldownMin} min per rule (a rule that recovers and fires again within it stays quiet). A "recovered" message is sent when it clears.
-            Disk usage reaches the app only while the Dashboard is open (every 60 s); the server script checks <code>df</code> on every run.
+            Cooldown {s.global.cooldownMin} min per rule.
+            <InfoTip label="About cooldown and disk checks">
+              A rule that recovers and fires again within the cooldown stays quiet. A "recovered" message is sent when it clears.
+              Disk usage reaches the app only while the Dashboard is open (every 60 s); the server script checks <code>df</code> on every run.
+            </InfoTip>
           </p>
         </section>
 
@@ -253,7 +263,7 @@ export function AlertsView({ server }: { server: ServerProfile }) {
             </span>
           </header>
 
-          {!connected && <div className="al-empty">Connect to this server to install, update or test the server-side script.</div>}
+          {!connected && <div className="al-empty">Connect to install, update or test the script.</div>}
 
           {connected && status && !status.crontab && (
             <div className="banner error">No <code>crontab</code> command on this server. Install cron (cron / cronie) to use on-server alerts.</div>
@@ -321,8 +331,11 @@ export function AlertsView({ server }: { server: ServerProfile }) {
             <pre className={`al-testout ${test.ok ? "ok" : "crit"}`}>{test.output.trim() || `(no output, exit ${test.exitCode ?? "?"})`}</pre>
           )}
           <p className="al-foot">
-            <span className="nf c-yellow">{G.shield}</span> Webhook URLs and bot tokens are written to <code>~/.nanotunnel/alerts/alert.conf</code> (mode 600) on the server, and kept locally in
-            the app's <code>alerts.json</code>.
+            <span className="nf c-yellow">{G.shield}</span> Channel tokens are copied to the server (mode 600).
+            <InfoTip label="Where tokens are stored">
+              Webhook URLs and bot tokens are written to <code>~/.nanotunnel/alerts/alert.conf</code> (mode 600) on the server, and kept locally in
+              the app's <code>alerts.json</code>.
+            </InfoTip>
           </p>
         </section>
       </div>

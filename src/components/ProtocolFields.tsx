@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { api, errorText, Protocol, protocolOf, SerialConfig, ServerProfile } from "../api";
 import { isAndroid } from "../androidFiles";
+import { InfoTip } from "./InfoTip";
 
 export const PROTOCOLS: { id: Protocol; label: string }[] = [
   { id: "ssh", label: "SSH" },
@@ -34,7 +35,13 @@ export function switchProtocol(s: ServerProfile, p: Protocol, initial?: ServerPr
 }
 
 const Unencrypted = ({ what }: { what: string }) => (
-  <div className="banner warn">{what} is unencrypted: the password and everything you type cross the network in plain text. Use it only on trusted networks or for devices that offer nothing else.</div>
+  <div className="banner warn">
+    <b>Unencrypted</b> · {what} sends everything in plain text
+    <InfoTip label={`About ${what} security`}>
+      The password and everything you type cross the network in plain text. Use {what} only on trusted
+      networks or for devices that offer nothing else.
+    </InfoTip>
+  </div>
 );
 
 /** Telnet: the optional auto-login password (kept in the OS keychain, never in servers.json). */
@@ -43,11 +50,17 @@ export function TelnetFields({ s, pw, setPw }: { s: ServerProfile; pw: string; s
     <>
       <Unencrypted what="Telnet" />
       {s.user && (
-        <label>Password <span className="hint">(optional; saved in the system keychain, typed at "Password:")</span>
+        <label><span>Password <span className="hint">(optional)</span>
+          <InfoTip label="About the Telnet password">Saved in the system keychain and typed at the "Password:" prompt.</InfoTip></span>
           <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="leave empty to keep a saved one" autoComplete="new-password" />
         </label>
       )}
-      <p className="hint">With a user, nanoTunnel types it at the "login:" / "Username:" prompt, then the password at "Password:". Leave the user empty to log in by hand.</p>
+      <p className="hint">Empty user = log in by hand
+        <InfoTip label="About Telnet auto-login">
+          With a user, nanoTunnel types it at the "login:" / "Username:" prompt, then the password at "Password:".
+          Leave the user empty to log in by hand.
+        </InfoTip>
+      </p>
     </>
   );
 }
@@ -60,16 +73,20 @@ export function FtpFields({ s, setS }: { s: ServerProfile; setS: (s: ServerProfi
       {!ftps && <Unencrypted what="FTP" />}
       <label className="check">
         <input type="checkbox" checked={ftp.passive} onChange={(e) => setS({ ...s, ftp: { ...ftp, passive: e.target.checked } })} />
-        Passive mode (works through NAT and most firewalls)
+        Passive mode
+        <InfoTip label="About passive mode">Works through NAT and most firewalls. Keep it on unless the server needs active mode.</InfoTip>
       </label>
       {ftps && (
         <label className="check">
           <input type="checkbox" checked={!!ftp.implicitTls}
             onChange={(e) => setS({ ...s, ftp: { ...ftp, implicitTls: e.target.checked }, port: e.target.checked ? 990 : s.port === 990 ? 21 : s.port })} />
-          Implicit TLS (port 990); off = explicit AUTH TLS on port 21
+          Implicit TLS (port 990)
+          <InfoTip label="About implicit TLS">On: TLS from the start, usually port 990. Off: explicit AUTH TLS on port 21.</InfoTip>
         </label>
       )}
-      <p className="hint">The password is asked when you connect and can be remembered in the system keychain, like SSH.</p>
+      <p className="hint">Password asked on connect
+        <InfoTip label="About the FTP password">It is asked when you connect and can be remembered in the system keychain, like SSH.</InfoTip>
+      </p>
     </>
   );
 }
@@ -98,7 +115,8 @@ export function SerialFields({ s, setS }: { s: ServerProfile; setS: (s: ServerPr
         </label>
         <button type="button" onClick={refresh} title="Look for serial ports again" style={{ alignSelf: "flex-end" }}>Refresh</button>
       </div>
-      {ports && !ports.length && !err && <p className="hint">No serial ports found. Plug the cable in and press Refresh, or type the device path.</p>}
+      {ports && !ports.length && !err && <p className="hint">No serial ports found
+        <InfoTip label="No serial ports">Plug the cable in and press Refresh, or type the device path.</InfoTip></p>}
       {ports && ports.length > 0 && <p className="hint">Found: {ports.map((p) => (p.label ? `${p.path} (${p.label})` : p.path)).join(", ")}</p>}
       {err && <p className="hint">Could not list ports: {err}</p>}
       <div className="row">
@@ -135,7 +153,12 @@ export function SerialFields({ s, setS }: { s: ServerProfile; setS: (s: ServerPr
           <option value="hardware">Hardware (RTS/CTS)</option>
         </select>
       </label>
-      <p className="hint">Most consoles use 115200 or 9600, 8N1, no flow control. On Linux your user needs access to the port (usually the dialout or uucp group).</p>
+      <p className="hint">Usually 115200 or 9600, 8N1, no flow control
+        <InfoTip label="About serial settings">
+          Most consoles use 115200 or 9600, 8N1, no flow control. On Linux your user needs access to the port
+          (usually the dialout or uucp group).
+        </InfoTip>
+      </p>
     </>
   );
 }

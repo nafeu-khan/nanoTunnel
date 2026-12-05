@@ -1,5 +1,6 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { I } from "../../icons";
+import { InfoTip } from "../../components/InfoTip";
 import { Discovery, errText, logsApi, LogSource } from "./api";
 import { LogViewer, PermissionHint, Src } from "./LogViewer";
 import { ago, fmtSize, GROUPS, loadCustom, saveCustom } from "./util";
@@ -214,7 +215,10 @@ export function LogsView({ serverId }: { serverId: string }) {
       <div className="empty hero">
         <span className="nf lg-hero-ic">{String.fromCodePoint(0xf0f6)}</span>
         <h1>Logs</h1>
-        <p>Pick a log on the left. Files are read over the existing SFTP channel, and following polls the file size every 1.5 s, so no extra process runs on the server.</p>
+        <p>
+          Pick a log on the left.
+          <InfoTip label="How logs are read">Files are read over the existing SFTP channel, and following polls the file size every 1.5 s, so no extra process runs on the server.</InfoTip>
+        </p>
       </div>
     </section>
   );

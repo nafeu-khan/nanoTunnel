@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { I } from "../../icons";
+import { InfoTip } from "../../components/InfoTip";
 import { errorText } from "../../api";
 import { CronJob, JobSpec, Preview, cronApi, fmtIn, fmtServerTime } from "./api";
 
@@ -162,7 +163,12 @@ export function JobForm({
           <textarea className="cr-cmd" rows={3} value={command} onChange={(e) => setCommand(e.target.value.replace(/[\r\n]+/g, " "))}
             placeholder="/usr/local/bin/backup.sh >> ~/backup.log 2>&1" spellCheck={false} required />
         </label>
-        <p className="hint">Runs with <code>sh</code> in your home directory with cron's minimal PATH. In cron, an unescaped <code>%</code> starts stdin: write <code>\%</code> for a literal percent.</p>
+        <p className="hint">
+          Write <code>\%</code> for a literal percent.
+          <InfoTip label="How cron runs the command">
+            Runs with <code>sh</code> in your home directory with cron's minimal PATH. In cron, an unescaped <code>%</code> starts stdin.
+          </InfoTip>
+        </p>
         {!job && (
           <label className="check"><input type="checkbox" checked={paused} onChange={(e) => setPaused(e.target.checked)} /> Add paused</label>
         )}

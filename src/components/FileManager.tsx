@@ -9,6 +9,7 @@ import { androidSaveTarget, isAndroid } from "../androidFiles";
 import { fileBackend } from "../fileBackend";
 import { promptText, showMessage } from "../promptText";
 import { useFileDrop } from "../useFileDrop";
+import { InfoTip } from "./InfoTip";
 
 const fmtSize = (b: number) => {
   const u = ["B", "K", "M", "G", "T"];
@@ -457,7 +458,10 @@ export function FileManager({ serverId }: { serverId: string }) {
           </>
         ) : (
           <span className="sub">
-            {note || `${entries.length} item${entries.length === 1 ? "" : "s"} · ${isTouch ? "tap a folder to open, long-press to select" : "double-click to open, Ctrl/Shift+click to select several"}`}
+            {note || <>{entries.length} item{entries.length === 1 ? "" : "s"}
+              <InfoTip label="How to use the file list">
+                {isTouch ? "Tap a folder to open it, long-press to select." : "Double-click to open, Ctrl/Shift+click to select several."}
+              </InfoTip></>}
           </span>
         )}
       </div>

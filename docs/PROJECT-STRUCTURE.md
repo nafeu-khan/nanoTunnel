@@ -298,8 +298,11 @@ nanotunnel/
 │   └── openbox-rc.xml         Kiosk window settings
 ├── docker-compose.yml         Service "nanotunnel" (127.0.0.1:6080) + optional "sshd-test" (profile test)
 │
+├── extensions/vscode/         The VS Code extension (see "VS Code extension" below)
+│
 ├── .github/workflows/
-│   └── release.yml            CI: builds Linux/Windows/macOS installers + Android APK on a v* tag
+│   └── release.yml            CI: builds Linux/Windows/macOS installers + Android APK on a v* tag; job
+│                              vscode-extension builds/tests the extension and uploads the .vsix
 └── docs/                      This documentation
 ```
 
@@ -340,6 +343,42 @@ from being renamed by R8 in release builds.
 * `SafFiles.kt`: `copyToUri` writes a downloaded file into a `content://` document from
   the system "save as" picker; `saveToDownloads` puts it into the public Downloads folder
   through MediaStore (Android 10+, no storage permission needed).
+
+## VS Code extension
+
+`extensions/vscode/` is a "ui" extension (TypeScript, bundled by esbuild into `dist/extension.js`; ssh2 for SSH,
+hash-wasm for Argon2id). The design contract and security rules are in `extensions/vscode/DESIGN.md`. The user docs are in its README.
+
+```
+extensions/vscode/
+├── package.json             contributes (commands, views, menus, settings); vscode:uninstall → scripts/uninstall.js
+├── esbuild.mjs  tsconfig.json  vitest.config.mts
+├── src/extension.ts         activate(): builds Core (log, vault, connections), registers the FEATURES list
+├── src/core/                types.ts (shared contract), vault.ts (encrypted vault), connections.ts, hostkeys.ts, log.ts, ...
+├── src/features/            tree, serverForm, terminal, files, tunnels, dashboard, and:
+│   ├── agent.ts             in-process ssh-agent serving vault keys (hand-off only, or nanotunnel.agent.keepRunning)
+│   ├── agentProtocol.ts     agent wire protocol + signing (ed25519, ECDSA, rsa-sha2-256/512); pure, unit-tested
+│   ├── agentServer.ts       unix socket 0600 in a 0700 tmp dir / random Windows pipe
+│   ├── remoteSsh.ts         "Open Folder in Remote-SSH": generated ssh config + known_hosts, remote.SSH.configFile
+│   ├── sshConfig.ts         ~/.ssh/config parse/export, hand-off Host blocks
+│   ├── importExport.ts      Import/Export menu
+│   ├── ntbackup.ts          NTBK1 seal/open, byte-compatible with src-tauri/src/backup.rs
+│   └── serverIo.ts          desktop JSON/CSV formats, duplicate rule (host+port+user), merge
+├── scripts/uninstall.js     restores remote.SSH.configFile / removes the Include line on uninstall
+└── test/                    vitest; *.integration / agent.e2e use dev/sshd (NT_NET=host), skipped if it is down;
+                             fixtures/*.ntbackup were sealed by the desktop's Rust code
+```
+
+The Rust cross-check of the backup format: `extensions/vscode/test/ntbk-xcheck/` is a tiny cargo project with a
+verbatim copy of `seal`/`open` from `backup.rs` (re-copy it if that file changes). Build it with
+`dev/run.sh sh -c 'cd extensions/vscode/test/ntbk-xcheck && CARGO_TARGET_DIR=/work/.cache/ntbk-xcheck cargo build --offline'`.
+Then `test/ntbackup.test.ts` also checks that the Rust code opens files sealed by the extension. Without it, that one test is skipped. The rest of the cross-check uses the
+committed fixtures: both decrypt, and re-sealing with the same salt and nonce reproduces the Rust bytes exactly.
+
+**Remote-SSH hand-off.** Files go under `<globalStorage>/remote-ssh/`: `ssh_config` (Includes `hosts/*.conf`, then the
+user's previous config), `hosts/w-<pid>.conf` and `.known_hosts` (one pair per window, removed when the window closes),
+`keys/<id>.pub` (public halves only, used to select the agent key) and `previous.json` (the earlier `remote.SSH.configFile`).
+The agent runs in the window that started the hand-off, for as long as that window lives.
 
 ## Rust modules
 

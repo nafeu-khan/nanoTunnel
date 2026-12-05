@@ -7,6 +7,7 @@ import { copyText } from "../clipboard";
 import { I } from "../icons";
 import { showMessage } from "../promptText";
 import { useStore } from "../store";
+import { InfoTip } from "./InfoTip";
 import { AuthorizedKey, keysApi, LocalKey, ServerKeys } from "./keysBackupApi";
 import "./keys.css";
 
@@ -136,7 +137,7 @@ function KeyManager({ initialServer, onClose }: { initialServer: string | null; 
           </div>
           {creating && <NewKeyForm onDone={(k) => { setCreating(false); if (k) loadKeys(); }} />}
           {keys === null ? <p className="sub">Loading…</p> : keys.length === 0 ? (
-            <p className="sub">No keys found in the app folder or ~/.ssh. Make one with "New key".</p>
+            <p className="sub">No keys in the app folder or ~/.ssh yet.</p>
           ) : (
             <ul className="keylist">
               {keys.map((k) => (
@@ -172,7 +173,7 @@ function KeyManager({ initialServer, onClose }: { initialServer: string | null; 
             )}
             {server && <button className="link" onClick={() => void loadRemote(server.id)} title="Read authorized_keys again"><I n="refresh" /></button>}
           </div>
-          {!server ? <p className="sub">Connect to a server to see and manage its ~/.ssh/authorized_keys.</p>
+          {!server ? <p className="sub">Connect to a server to manage its authorized_keys.</p>
             : remote === null ? <p className="sub">Reading ~/.ssh/authorized_keys…</p>
             : remote.entries.length === 0 ? <p className="sub">{remote.missing ? "~/.ssh/authorized_keys does not exist yet." : "No keys in ~/.ssh/authorized_keys."}</p>
             : (
@@ -244,7 +245,12 @@ function NewKeyForm({ onDone }: { onDone: (k: LocalKey | null) => void }) {
         <label className="grow">Passphrase (optional)<input type="password" value={pass} onChange={(e) => setPass(e.target.value)} autoComplete="new-password" /></label>
         <label className="grow">Repeat<input type="password" value={pass2} onChange={(e) => setPass2(e.target.value)} autoComplete="new-password" /></label>
       </div>
-      <p className="hint">ed25519. "Create" puts it in nanoTunnel's own keys folder (private key readable only by you); "Save as…" lets you pick the place, e.g. ~/.ssh.</p>
+      <p className="hint">
+        ed25519 key
+        <InfoTip label="Where the key is saved">
+          "Create" puts it in nanoTunnel's own keys folder (private key readable only by you); "Save as…" lets you pick the place, e.g. ~/.ssh.
+        </InfoTip>
+      </p>
       {err && <div className="banner error">{err}</div>}
       <div className="actions">
         <button type="button" onClick={() => onDone(null)}>Cancel</button>

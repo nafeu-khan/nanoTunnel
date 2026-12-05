@@ -3,6 +3,7 @@ import { api, errorText, PersistInfo, PersistSession } from "../api";
 import { I } from "../icons";
 import { ask } from "../ask";
 import { promptText } from "../promptText";
+import { InfoTip } from "./InfoTip";
 
 /** Stricter than the backend's persist::valid_name: no dots, because tmux turns "." into "_". */
 export const validSessionName = (n: string) => /^[A-Za-z0-9_][A-Za-z0-9_-]{0,47}$/.test(n);
@@ -162,20 +163,23 @@ export function PersistMenu({ serverId, openNames, onAttach, onSetup, onRenamed 
         <div className="persist-pop">
           <header>
             <b>Persistent shells</b>
+            <InfoTip label="About persistent shells">
+              Closing the tab, disconnecting or quitting nanoTunnel only <b>detaches</b>; your commands keep
+              running on the server and you can reattach later.
+            </InfoTip>
             <span className="sub">{info?.tool && info.tool !== "nanotunnel" ? `via ${info.tool}` : ""}</span>
             <button className="link" disabled={busy} onClick={refresh} title="Refresh"><I n="refresh" /></button>
           </header>
-          <p className="sub">
-            Closing the tab, disconnecting or quitting nanoTunnel only <b>detaches</b>; your commands keep
-            running on the server and you can reattach later.
-          </p>
           {err && <div className="banner error">{err}</div>}
           {!info && !err && <p className="sub"><span className="spinner" /> checking the server…</p>}
           {info && !info.tool && (
             <div className="persist-setup">
               <p className="sub">
-                Not set up on this server yet. nanoTunnel brings its own tiny session keeper (under 1 MB, no tmux and
-                no sudo needed), kept in <code>~/.nanotunnel</code> and removable in one click.
+                Not set up on this server yet.
+                <InfoTip label="About the session keeper">
+                  nanoTunnel brings its own tiny session keeper (under 1 MB, no tmux and
+                  no sudo needed), kept in <code>~/.nanotunnel</code> and removable in one click.
+                </InfoTip>
               </p>
               <button className="primary" onClick={() => (setOpen(false), onSetup())}><I n="import" /> Set up…</button>
             </div>
@@ -220,13 +224,15 @@ export function PersistMenu({ serverId, openNames, onAttach, onSetup, onRenamed 
                 {!info.sessions.length && <li className="sub">No sessions running.</li>}
               </ul>
               {info.tool === "tmux" && (
-                <p className="sub">Tip: the mouse wheel scrolls the session's history; hold <b>Shift</b> to select text.</p>
+                <p className="sub">
+                  Mouse wheel scrolls history; <b>Shift</b> selects text.
+                </p>
               )}
               {info.tool !== "nanotunnel" && (
                 <p className="sub">
                   Using {info.tool}.{" "}
-                  <button className="link" onClick={() => (setOpen(false), onSetup())}>Use nanoTunnel's own keeper instead</button>
-                  {" "}(scrollback in the terminal, no tmux key bindings).
+                  <button className="link" onClick={() => (setOpen(false), onSetup())}>Use nanoTunnel's keeper</button>
+                  <InfoTip label="About nanoTunnel's keeper">Scrollback in the terminal, no tmux key bindings.</InfoTip>
                 </p>
               )}
             </>

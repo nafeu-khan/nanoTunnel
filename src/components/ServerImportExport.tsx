@@ -172,7 +172,7 @@ function FileImportChoice({ p, onDone }: { p: FilePreview; onDone: (v: FileImpor
           </label>
         </>
       )}
-      <p className="sub">Each imported server gets a new id. Passwords are never in these files.</p>
+      <p className="sub">New ids; no passwords in these files.</p>
       <div className="actions">
         <button onClick={() => onDone(null)}>Cancel</button>
         <button className="primary" disabled={!count} onClick={() => onDone(mode)}>Import {count || ""}</button>

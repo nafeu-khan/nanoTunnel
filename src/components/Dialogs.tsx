@@ -3,6 +3,7 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import { api, errorText, HostKeyRequest, ImportedHost, Protocol, protocolOf, ServerProfile } from "../api";
 import { useStore } from "../store";
 import { FtpFields, PROTOCOLS, SerialFields, switchProtocol, TelnetFields } from "./ProtocolFields";
+import { InfoTip } from "./InfoTip";
 import { showMessage } from "../promptText";
 
 export function Modal({ title, children, onClose, className }: {
@@ -106,14 +107,18 @@ export function ServerForm({ initial, onSave, onClose }: {
             <input required value={s.keyPath ?? ""} onChange={field("keyPath")} placeholder="~/.ssh/id_ed25519" />
           </label>
         )}
-        {method === "agent" && <p className="hint">Uses the keys loaded in your running SSH agent. Nothing is stored in nanoTunnel.</p>}
-        <label>Connect through <span className="hint">(jump host / bastion, like ssh -J)</span>
+        {method === "agent" && <p className="hint">Uses your running SSH agent's keys
+          <InfoTip label="About the SSH agent">Uses the keys loaded in your running SSH agent. Nothing is stored in nanoTunnel.</InfoTip></p>}
+        <label><span>Connect through <span className="hint">(jump host)</span>
+          <InfoTip label="About jump hosts">
+            A jump host / bastion, like ssh -J. The host is resolved by the jump server, so a private address
+            like 10.0.0.5 works.
+          </InfoTip></span>
           <select value={s.jumpVia ?? ""} onChange={(e) => setS({ ...s, jumpVia: e.target.value || null })}>
             <option value="">Direct connection</option>
             {jumpChoices.map((j) => <option key={j.id} value={j.id}>{j.name} ({j.user}@{j.host})</option>)}
           </select>
         </label>
-        {s.jumpVia && <p className="hint">Host is resolved by the jump server, so a private address like 10.0.0.5 works.</p>}
         </>}
         <div className="actions">
           <button type="button" onClick={onClose}>Cancel</button>

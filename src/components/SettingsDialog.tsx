@@ -4,6 +4,7 @@ import { DEFAULT_PREFS, TERM_MAX, TERM_MIN, ThemePref, UI_SCALES, usePrefs } fro
 import { UpdatesSection } from "../updater";
 import { AiSettingsSection } from "../features/ai/AiPanel";
 import { KeysBackupSection } from "./BackupSection";
+import { InfoTip } from "./InfoTip";
 
 const THEMES: [ThemePref, string, string][] = [
   ["dark", "Dark", "Neon on near-black"],
@@ -52,14 +53,18 @@ export function SettingsDialog({ onClose, onAlertSettings }: { onClose: () => vo
         </section>
 
         <section>
-          <h3>Terminal font</h3>
+          <h3>
+            Terminal font
+            <InfoTip label="Terminal font shortcuts">
+              In a terminal: <kbd>Ctrl</kbd> <kbd>+</kbd> / <kbd>Ctrl</kbd> <kbd>−</kbd> / <kbd>Ctrl</kbd> <kbd>0</kbd>, or <kbd>Ctrl</kbd> + mouse wheel.
+            </InfoTip>
+          </h3>
           <div className="term-size">
             <button onClick={() => p.zoomTerminal(-1)} disabled={p.termFontSize <= TERM_MIN} title="Smaller (Ctrl −)">A−</button>
             <b>{p.termFontSize}px</b>
             <button onClick={() => p.zoomTerminal(1)} disabled={p.termFontSize >= TERM_MAX} title="Larger (Ctrl +)">A+</button>
             <button className="link" onClick={() => p.zoomTerminal("reset")} disabled={p.termFontSize === DEFAULT_PREFS.termFontSize}>reset</button>
           </div>
-          <p className="sub">In a terminal: <kbd>Ctrl</kbd> <kbd>+</kbd> / <kbd>Ctrl</kbd> <kbd>−</kbd> / <kbd>Ctrl</kbd> <kbd>0</kbd>, or <kbd>Ctrl</kbd> + mouse wheel.</p>
         </section>
 
         <section>
@@ -67,8 +72,10 @@ export function SettingsDialog({ onClose, onAlertSettings }: { onClose: () => vo
           <label className="check">
             <input type="checkbox" checked={p.autoReconnect} onChange={(e) => p.set({ autoReconnect: e.target.checked })} />
             Reconnect automatically when a connection drops
+            <InfoTip label="About automatic reconnect">
+              Retries after 2 s, 5 s, 10 s, 30 s, then every minute for about 10 minutes, with the saved password, key or agent. Paused while offline.
+            </InfoTip>
           </label>
-          <p className="sub">Retries after 2 s, 5 s, 10 s, 30 s, then every minute for about 10 minutes, with the saved password, key or agent. Paused while offline.</p>
         </section>
 
         <section>

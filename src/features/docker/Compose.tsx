@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { I } from "../../icons";
+import { InfoTip } from "../../components/InfoTip";
 import { errorText } from "../../api";
 import { CommandOutput, ComposeAction, Container, dockerApi } from "./api";
 import { glyph, isUp, OutputModal, stateTone } from "./util";
@@ -56,7 +56,10 @@ export function ComposeTab({ serverId, containers, reload }: { serverId: string;
       <div className="empty hero">
         <span className="nf dk-whale big muted">{glyph(0xf1b3)}</span>
         <h1>No compose projects</h1>
-        <p className="sub">Projects are found from the <code>com.docker.compose.project</code> label of existing containers. Start a project once with <code>docker compose up -d</code> and it will show here.</p>
+        <p className="sub">
+          Start one with <code>docker compose up -d</code> to see it here.
+          <InfoTip label="How projects are found">Projects are found from the <code>com.docker.compose.project</code> label of existing containers.</InfoTip>
+        </p>
       </div>
     );
 
@@ -98,7 +101,10 @@ export function ComposeTab({ serverId, containers, reload }: { serverId: string;
         );
       })}
       {run && <OutputModal title={run.title} command={run.command} out={run.out} onClose={() => setRun(null)} />}
-      <p className="sub dk-pad"><I n="question" /> Uses <code>docker compose</code>, or <code>docker-compose</code> when the plugin is missing, with the project's directory and files from its labels.</p>
+      <p className="sub dk-pad">
+        Uses <code>docker compose</code>
+        <InfoTip label="How compose is run">Uses <code>docker compose</code>, or <code>docker-compose</code> when the plugin is missing, with the project's directory and files from its labels.</InfoTip>
+      </p>
     </div>
   );
 }

@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useState } from "react";
 import { I } from "../icons";
 import { api, errorText, ServerProfile, TunnelEntry, TunnelKind, TunnelSpec } from "../api";
 import { useStore } from "../store";
+import { InfoTip } from "./InfoTip";
 
 const kindOf = (t: TunnelSpec): TunnelKind => t.kind ?? "local";
 /** Same tunnel (ignores the "start on connect" flag). */
@@ -109,9 +110,12 @@ export function Tunnels({ server }: { server: ServerProfile }) {
       <div className="tunnel-list">
         {!rows.length && (
           <p className="sub">
-            Local: forward a port here to a service the server can reach, e.g. local 5433 → 127.0.0.1:5432 to use the
-            server's PostgreSQL from this computer. Remote: let the server reach a service on this computer. SOCKS: point a
-            browser at 127.0.0.1:1080 to browse from the server's network. Traffic goes through the existing SSH connection.
+            No tunnels yet. Local, Remote or SOCKS.
+            <InfoTip label="About tunnel types">
+              Local: forward a port here to a service the server can reach, e.g. local 5433 → 127.0.0.1:5432 to use the
+              server's PostgreSQL from this computer. Remote: let the server reach a service on this computer. SOCKS: point a
+              browser at 127.0.0.1:1080 to browse from the server's network. Traffic goes through the existing SSH connection.
+            </InfoTip>
           </p>
         )}
         {rows.map(({ spec, run }, i) => {

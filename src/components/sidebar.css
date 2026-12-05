@@ -1,0 +1,68 @@
+/* Sidebar: resizable width, collapsed icon rail (Sidebar.tsx). Phone layout (.app.narrow) is unchanged. */
+.app:not(.narrow) { grid-template-columns: var(--side-w, 264px) minmax(0, 1fr); }
+.sidebar { position: relative; min-width: 0; }
+
+/* brand row: the name gives way first; the buttons never leave the row */
+.brand { min-width: 0; }
+.brand > .nf, .brand > button { flex: none; }
+.brand .brand-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brand .brand-name .cur { margin-left: 0; }
+.brand .brand-cog + .side-toggle { margin-left: -4px; }
+.side-toggle { background: transparent; border-color: transparent; color: var(--muted); padding: 4px 6px; font-size: 13px; }
+.brand { padding-left: 14px; padding-right: 8px; gap: 6px; }
+.brand .brand-cog { padding: 4px 6px; }
+.side-toggle:hover { color: var(--text); }
+
+/* action row: "Add server" takes what is left, the icon group never shrinks */
+.side-actions { min-width: 0; }
+.side-actions .add-server { flex: 1 1 auto; min-width: 0; overflow: hidden; padding-left: 8px; padding-right: 8px; gap: 5px; }
+.side-actions .add-server .lbl { overflow: hidden; text-overflow: ellipsis; }
+.side-icons { display: flex; gap: 4px; flex: none; }
+.side-icons > button, .side-icons .io-menu > button { padding: 6px 8px; }
+.sidebar.compact .side-actions .add-server { flex: 0 0 auto; padding: 6px 10px; }
+.sidebar.compact .side-actions { justify-content: space-between; }
+
+/* resize handle on the right edge */
+.side-resize {
+  position: absolute; top: 0; bottom: 0; right: -4px; width: 8px; z-index: 25;
+  cursor: col-resize; touch-action: none; outline: none;
+}
+.side-resize::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px;
+  background: transparent; transition: background .15s;
+}
+.side-resize:hover::after, .side-resize:focus-visible::after, body.side-resizing .side-resize::after {
+  background: var(--cyan);
+}
+body.side-resizing { user-select: none; -webkit-user-select: none; cursor: col-resize; }
+body.side-resizing * { cursor: col-resize !important; }
+body.side-resizing .xterm { pointer-events: none; }
+
+/* collapsed: icon rail */
+.sidebar.rail { align-items: stretch; }
+.sidebar.rail .rail-brand { justify-content: center; padding: 16px 0 12px; }
+.sidebar.rail .side-actions { flex-direction: column; align-items: center; gap: 6px; margin: 0 0 10px; }
+.sidebar.rail .side-icons { flex-direction: column; gap: 6px; }
+.sidebar.rail .side-actions .add-server { flex: none; }
+.sidebar.rail .side-actions > button, .sidebar.rail .side-icons > button, .sidebar.rail .io-menu > button { width: 38px; height: 34px; padding: 0; }
+.sidebar.rail .io-menu { position: relative; }
+.sidebar.rail .io-pop { top: 0; left: calc(100% + 10px); min-width: 0; }
+.sidebar.rail .servers { padding: 4px 0; align-items: center; gap: 6px; border-top: 1px solid var(--line); padding-top: 10px; }
+.sidebar.rail .servers li { padding: 0; border: 0; background: none; box-shadow: none; display: block; }
+.srv-avatar {
+  position: relative; width: 38px; height: 38px; padding: 0; border-radius: 9px;
+  font: 700 12px var(--mono); letter-spacing: .3px; color: var(--muted);
+  background: var(--panel-2); border: 1px solid var(--line-2);
+}
+.sidebar.rail .servers li.connected .srv-avatar { color: var(--text); }
+.sidebar.rail .servers li.active .srv-avatar { border-color: var(--green); box-shadow: 0 0 0 1px rgba(var(--green-rgb), .35), 0 0 10px rgba(var(--green-rgb), .18); color: var(--text); }
+.srv-avatar .dot { position: absolute; right: -3px; bottom: -3px; width: 10px; height: 10px; border: 2px solid var(--panel); }
+.srv-avatar .rail-bar { position: absolute; left: 5px; right: 5px; bottom: 4px; height: 3px; border-radius: 2px; background: var(--track); overflow: hidden; }
+.srv-avatar .rail-bar > span { display: block; height: 100%; background: var(--green); }
+.srv-avatar .rail-bar > span.warn { background: var(--yellow); }
+.srv-avatar .rail-bar > span.crit { background: var(--red); }
+.sidebar.rail .rail-foot { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0; }
+.sidebar.rail .rail-foot .brand-cog { margin: 0; }
+.sidebar.rail .rail-foot .nf { color: inherit; }
+.rail-online { font: 10.5px var(--mono); color: var(--muted); }
+.srv-avatar .rail-proto { position: absolute; top: -5px; right: -6px; font: 700 7.5px var(--mono); line-height: 1; padding: 1px 2px; border-radius: 3px; background: var(--panel); border: 1px solid currentColor; color: var(--muted); }

@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
-import { api, authFor, endpointLabel, errorText, isTermOnly, protocolOf, ServerProfile } from "./api";
-import { Dashboard, level } from "./components/Dashboard";
+import { api, authFor, endpointLabel, errorText, isTermOnly, ServerProfile } from "./api";
+import { Dashboard } from "./components/Dashboard";
 import { I } from "./icons";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { UpdateNotice } from "./updater";
@@ -24,9 +24,9 @@ import { isFtp } from "./ftpApi";
 import { ReconnectBanner } from "./components/ReconnectBanner";
 import { startReconnector } from "./reconnect";
 import { promptText, showMessage } from "./promptText";
-import { ImportExportMenu } from "./components/ServerImportExport";
+import { Sidebar, useSidebarStyle } from "./components/Sidebar";
 import { CommandPalette, registerPaletteItems } from "./components/CommandPalette";
-import { registerSnippetPalette, RunOnServersHost, SnippetsButton, useRunDialog } from "./features/snippets";
+import { registerSnippetPalette, RunOnServersHost, SnippetsButton } from "./features/snippets";
 import { AiPanel, AskAiButton, registerAiPalette } from "./features/ai";
 
 /** Shell tabs per server; see TerminalTabs. */
@@ -246,6 +246,7 @@ function useNarrow() {
 
 export default function App() {
   const narrow = useNarrow();
+  const sideStyle = useSidebarStyle();
   // On phones: either the server list or one server, full screen.
   const [showList, setShowList] = useState(true);
   const st = useStore();
@@ -288,7 +289,6 @@ export default function App() {
   const termOnly = isTermOnly(server);
   /** FTP / FTPS: only the Files view. */
   const filesOnly = isFtp(server);
-  const connectedIds = Object.entries(st.live).filter(([, l]) => l.state === "connected").map(([id]) => id);
   // Terminal tabs also stay mounted while a dropped connection is being re-established.
   const shellIds = Object.entries(st.live)
     .filter(([id, l]) => (l.state === "connected" || l.state === "reconnecting") && !isFtp(st.servers.find((x) => x.id === id)))
@@ -348,42 +348,15 @@ export default function App() {
   };
 
   return (
-    <div className={`app${narrow ? (showList ? " narrow show-list" : " narrow show-main") : ""}`}>
-      <aside className="sidebar">
-        <div className="brand"><I n="server" className="logo" /> nanoTunnel<span className="cur">_</span>
-          <button className="brand-cog" onClick={() => setSettings(true)} title="Settings: theme, text size, terminal font"><I n="cog" /></button>
-        </div>
-        <div className="side-actions">
-          <button className="add-server" onClick={() => setEditing("new")}><I n="plus" /> Add server</button>
-          <ImportExportMenu onSshConfig={() => setImporting(true)} />
-          <button onClick={() => setAlertSettings(true)} title="Alert settings: channels, default mode, history"><I n="bell" /></button>
-          <button onClick={() => useRunDialog.getState().show()} title="Run on servers…: one command on several servers at once"><I n="bolt" /></button>
-        </div>
-        <ul className="servers">
-          {st.servers.map((s) => {
-            const l = st.live[s.id];
-            const cpu = l?.metrics?.cpu_percent;
-            const mem = l?.metrics?.mem_used_percent;
-            const on = l?.state === "connected" && l.metrics;
-            return (
-              <li key={s.id} className={`${s.id === st.selected ? "active" : ""} ${l?.state ?? ""}`} onClick={() => (st.select(s.id), setShowList(false))}>
-                <span className="srv-ico"><I n="linux" /><StatusDot live={l} /></span>
-                <div className="meta">
-                  <span className="name">{s.name}</span>
-                  <span className="host">{protocolOf(s) !== "ssh" && <span className="proto-badge">{protocolOf(s).toUpperCase()}</span>}{endpointLabel(s)}</span>
-                  {on && (
-                    <div className="minis">
-                      <span>cpu</span><div className="mbar"><div className={level(cpu ?? 0)} style={{ width: `${cpu ?? 0}%` }} /></div><b>{cpu == null ? "–" : `${cpu.toFixed(0)}%`}</b>
-                      <span>mem</span><div className="mbar"><div className={`${level(mem ?? 0)} mem`} style={{ width: `${mem ?? 0}%` }} /></div><b>{mem == null ? "–" : `${mem.toFixed(0)}%`}</b>
-                    </div>
-                  )}
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-        <p className="foot"><I n="heart" /> agentless · local-first · {connectedIds.filter((id) => !st.live[id]?.rawDown).length}/{st.servers.length} online</p>
-      </aside>
+    <div className={`app${narrow ? (showList ? " narrow show-list" : " narrow show-main") : ""}`} style={narrow ? undefined : sideStyle}>
+      <Sidebar
+        narrow={narrow}
+        onPicked={() => setShowList(false)}
+        onAddServer={() => setEditing("new")}
+        onSshConfig={() => setImporting(true)}
+        onAlertSettings={() => setAlertSettings(true)}
+        onSettings={() => setSettings(true)}
+      />
 
       <main className="main">
         {!server && (

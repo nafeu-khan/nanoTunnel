@@ -20,3 +20,21 @@ export function getItemMigrated(key: string, legacyKey: string): string | null {
     return null;
   }
 }
+
+/** `localStorage.getItem(key)`, or null when storage is blocked. */
+export function getItem(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+/** `localStorage.setItem(key, value)`; does nothing when storage is blocked or full. */
+export function setItem(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* private mode etc. */
+  }
+}

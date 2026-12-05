@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, errorText, ProcUsage, UsageNode } from "../api";
 import { I, IconName } from "../icons";
 import { useStore } from "../store";
+import { InfoTip } from "./InfoTip";
 
 /** How often an open usage panel asks the server. Nothing is asked while every panel is closed. */
 const POLL_MS = 3000;
@@ -154,7 +155,11 @@ export function UsageBreakdown({ usage, metric, open, onToggle, memTotal }: {
           )}
           {data && (
             <p className="sub">
-              {data.total_procs} processes · {data.cpu_ready ? "CPU = share of the whole machine" : "measuring CPU…"} · memory = RSS (shared pages counted per process)
+              {data.total_procs} processes{data.cpu_ready ? "" : " · measuring CPU…"}
+              <InfoTip label="How usage is measured">
+                CPU is the share of the whole machine. Memory is RSS (shared pages are counted per process).
+                Programs are sampled only while this list is open.
+              </InfoTip>
             </p>
           )}
         </>

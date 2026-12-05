@@ -6,6 +6,7 @@ import {
 } from "./api";
 import "./sysinfo.css";
 import { ask } from "../../ask";
+import { InfoTip } from "../../components/InfoTip";
 import { DiskUsage, Firewall, ServiceActions, SudoForgetButton, Updates } from "./AdminSections";
 
 const g = (cp: number) => String.fromCodePoint(cp);
@@ -500,7 +501,7 @@ function Services({ serverId, rev }: { serverId: string; rev: number }) {
               <div className="si-tools si-svc-tools">
                 <input className="si-search" placeholder="filter units…" value={q} onChange={(e) => setQ(e.target.value)} />
                 <button onClick={load} disabled={busy}><I n="refresh" className={busy ? "si-spin" : ""} /></button>
-                <span className="sub">Click a unit for its status and Start / Stop / Restart / Enable / Disable (through sudo).</span>
+                <span className="sub">Click a unit to manage it <InfoTip label="About managing units">Shows its status and Start / Stop / Restart / Enable / Disable buttons (through sudo).</InfoTip></span>
               </div>
               <div className="si-scroll si-svc-scroll">
                 <table className="stat-table si-stable">

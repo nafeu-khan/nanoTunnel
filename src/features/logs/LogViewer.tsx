@@ -418,7 +418,7 @@ export function LogViewer({ serverId, src, onBack }: { serverId: string; src: Sr
         {compressed ? (
           <div className="empty hero">
             <I n="fileArchive" />
-            <p>This is a compressed rotated log. It can't be shown here; use Download to copy it to this computer.</p>
+            <p>Compressed log: use Download to view it locally.</p>
             <button onClick={download}><I n="import" /> Download</button>
           </div>
         ) : (

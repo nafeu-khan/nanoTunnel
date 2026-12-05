@@ -355,7 +355,7 @@ function ShellPanel({ serverId, c }: { serverId: string; c: Container }) {
   const cmd = `docker exec -it ${c.id} sh -c 'command -v bash >/dev/null && exec bash || exec sh'\n`;
   return (
     <div className="dk-shell">
-      <div className="sub dk-pad">A new SSH terminal running <code>docker exec</code> into <b>{c.name}</b>. Type <code>exit</code> to leave the container.</div>
+      <div className="sub dk-pad">Shell in <b>{c.name}</b> via <code>docker exec</code>; <code>exit</code> leaves.</div>
       <div className="dk-shell-host">
         <TerminalView serverId={serverId} visible={true} initialInput={cmd} />
       </div>

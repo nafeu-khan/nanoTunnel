@@ -1,5 +1,6 @@
 import { ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { I } from "../../icons";
+import { InfoTip } from "../../components/InfoTip";
 import { errorText } from "../../api";
 import { Container, DfRow, dockerApi, DockerStatus } from "./api";
 import { fmtBytes, glyph, isUp } from "./util";
@@ -136,16 +137,24 @@ function NotReady({ status, retry, busy }: { status: DockerStatus; retry: () => 
   switch (status.state) {
     case "not_installed":
       title = "Docker is not installed";
-      body = <p className="sub">The <code>docker</code> command was not found on this server. nanoTunnel never installs software on your servers; install Docker yourself if you need it.</p>;
+      body = (
+        <p className="sub">
+          <code>docker</code> was not found on this server.
+          <InfoTip label="About installing Docker">nanoTunnel never installs software on your servers; install Docker yourself if you need it.</InfoTip>
+        </p>
+      );
       tone = "muted";
       break;
     case "permission_denied":
       title = "No permission to use Docker";
       body = (
         <>
-          <p className="sub">Your SSH user can't reach the Docker socket. Add it to the <code>docker</code> group, then disconnect and reconnect:</p>
+          <p className="sub">
+            Add your user to the <code>docker</code> group, then reconnect:
+            <InfoTip label="About Docker permissions">Your SSH user can't reach the Docker socket. After adding it to the group, disconnect and reconnect so the new group applies.</InfoTip>
+          </p>
           <CopyCmd cmd="sudo usermod -aG docker $USER" />
-          <p className="sub dk-small">Membership of the docker group is equivalent to root access on that server.</p>
+          <p className="sub dk-small">The docker group is equivalent to root on that server.</p>
         </>
       );
       break;
@@ -153,7 +162,10 @@ function NotReady({ status, retry, busy }: { status: DockerStatus; retry: () => 
       title = "Docker daemon is not running";
       body = (
         <>
-          <p className="sub">The Docker client {status.client_version ? `(${status.client_version}) ` : ""}is installed, but the daemon is not reachable. On systemd servers:</p>
+          <p className="sub">
+            Daemon not reachable. On systemd servers:
+            <InfoTip label="About the Docker daemon">The Docker client {status.client_version ? `(${status.client_version}) ` : ""}is installed, but the daemon is not reachable.</InfoTip>
+          </p>
           <CopyCmd cmd="sudo systemctl start docker" />
           <pre className="dk-pre small">{status.message}</pre>
         </>

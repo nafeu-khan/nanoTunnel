@@ -5,6 +5,7 @@ import { I } from "../icons";
 import { useStore } from "../store";
 import { Modal } from "./Dialogs";
 import { ask } from "../ask";
+import { InfoTip } from "./InfoTip";
 
 const DEFAULT_CONFIG: ShellConfig = { style: "styled", prefer: "zsh", theme: "night-owl", include_user_rc: true };
 
@@ -156,11 +157,14 @@ export function ServerHomeDialog({ server, focus, onClose, onApplied }: {
 
   const sessions = (
     <section className={`nth-card ${focus === "sessions" ? "focus" : ""}`}>
-      <h3><I n="pin" /> Persistent sessions</h3>
-      <p className="sub">
-        Shells that keep running when you close the tab, lose the connection or quit nanoTunnel.
-        Uses nanoTunnel's own tiny session keeper (<code>nt-keeper</code>, under 1 MB) — no tmux needed.
-      </p>
+      <h3>
+        <I n="pin" /> Persistent sessions
+        <InfoTip label="About persistent sessions">
+          Shells keep running when you close the tab, lose the connection or quit nanoTunnel.
+          Uses nanoTunnel's own tiny session keeper (<code>nt-keeper</code>, under 1 MB), no tmux needed.
+        </InfoTip>
+      </h3>
+      <p className="sub">Shells that survive disconnects.</p>
       {status?.keeper ? (
         <p className="ok-text"><I n="check" /> Installed{status.sessions ? ` · ${status.sessions} running` : ""}</p>
       ) : (
@@ -173,17 +177,29 @@ export function ServerHomeDialog({ server, focus, onClose, onApplied }: {
 
   const look = (
     <section className={`nth-card ${focus === "look" ? "focus" : ""}`}>
-      <h3><I n="brush" /> Shell look</h3>
+      <h3>
+        <I n="brush" /> Shell look
+        <InfoTip label="About applying a shell look">
+          Open shells switch over when you apply (they restart; you're asked first).
+          Persistent sessions keep the shell they started with.
+        </InfoTip>
+      </h3>
       <div className="nth-styles">
         <label className={`nth-style ${cfg.style === "default" ? "on" : ""}`}>
           <input type="radio" name="nth-style" checked={cfg.style === "default"} onChange={() => setCfg({ ...cfg, style: "default" })} />
           <b>Default</b>
-          <span className="sub">Your normal login shell, exactly as the server sets it up.</span>
+          <span className="sub">Your normal login shell</span>
         </label>
         <label className={`nth-style ${cfg.style === "styled" ? "on" : ""}`}>
           <input type="radio" name="nth-style" checked={cfg.style === "styled"} onChange={() => setCfg({ ...cfg, style: "styled" })} />
-          <b>nanoTunnel shell</b>
-          <span className="sub">A ready-made, good-looking prompt with git status, exit codes and times. Works with the server's bash or zsh.</span>
+          <b>
+            nanoTunnel shell
+            <InfoTip label="About the nanoTunnel shell">
+              A ready-made prompt with git status, exit codes and times. Works with the server's bash or zsh.
+              Needs a Nerd Font for the icons; nanoTunnel's terminal already uses one.
+            </InfoTip>
+          </b>
+          <span className="sub">Styled prompt, git, icons</span>
         </label>
       </div>
       {cfg.style === "styled" && (
@@ -194,25 +210,31 @@ export function ServerHomeDialog({ server, focus, onClose, onApplied }: {
                 {themes.map((t) => <option key={t} value={t}>{t}</option>)}
               </select>
             </label>
-            <label className="grow">Shell
+            <label className="grow">
+              <span>Shell <InfoTip label="About the shell choice">Auto uses zsh if the server has it, else bash. Pick bash to always use bash.</InfoTip></span>
               <select value={cfg.prefer} onChange={(e) => setCfg({ ...cfg, prefer: e.target.value as ShellConfig["prefer"] })}>
-                <option value="zsh">Automatic (zsh if available, else bash)</option>
+                <option value="zsh">Auto</option>
                 <option value="bash">bash</option>
               </select>
             </label>
           </div>
           <label className="check">
             <input type="checkbox" checked={cfg.include_user_rc} onChange={(e) => setCfg({ ...cfg, include_user_rc: e.target.checked })} />
-            Load my own ~/.zshrc / ~/.bashrc first (aliases, PATH); the nanoTunnel prompt goes on top
+            Load my ~/.zshrc / ~/.bashrc first
+            <InfoTip label="About loading your rc file">
+              Your aliases and PATH load first; the nanoTunnel prompt goes on top. Your dotfiles are not edited.
+            </InfoTip>
           </label>
           {!status?.shell && (
             <p className="hint">
-              First use downloads the nanoTunnel shell files (about 18 MB, pinned and checksum-verified) to this
-              computer once, then uploads about 9 MB to <code>~/.nanotunnel</code> on {server.name}. The server needs no
-              internet access.
+              First setup: ~18 MB download, ~9 MB upload
+              <InfoTip label="About the download">
+                First use downloads the nanoTunnel shell files (about 18 MB, pinned and checksum-verified) to this
+                computer once, then uploads about 9 MB to <code>~/.nanotunnel</code> on {server.name}. The server needs no
+                internet access.
+              </InfoTip>
             </p>
           )}
-          <p className="hint">Needs a Nerd Font for the icons — nanoTunnel's terminal already uses one.</p>
         </div>
       )}
       <div className="actions">
@@ -220,22 +242,24 @@ export function ServerHomeDialog({ server, focus, onClose, onApplied }: {
           {cfg.style === "styled" && !status?.shell ? <><I n="import" /> Set up nanoTunnel shell</> : "Apply"}
         </button>
       </div>
-      <p className="hint">Open shells switch over when you apply (they restart; you're asked first). Persistent sessions keep the shell they started with.</p>
     </section>
   );
 
   return (
     <Modal title={`nanoTunnel on ${server.name}`} onClose={busy ? undefined : onClose} className="nth">
       <p className="sub nth-promise">
-        <I n="home" /> Everything nanoTunnel puts on this server stays in <code>~/.nanotunnel</code>. Your own dotfiles
-        (<code>~/.zshrc</code>, <code>~/.bashrc</code>) are never edited, nothing is installed system-wide and no sudo is used.
+        <I n="home" /> Only in <code>~/.nanotunnel</code> · no sudo
+        <InfoTip label="What nanoTunnel puts on the server">
+          Everything nanoTunnel puts on this server stays in <code>~/.nanotunnel</code>. Your own dotfiles
+          (<code>~/.zshrc</code>, <code>~/.bashrc</code>) are never edited, nothing is installed system-wide and no sudo is used.
+        </InfoTip>
       </p>
       {err && <div className="banner error">{err}</div>}
       {done && <div className="banner ok">{done}</div>}
       {!status && !err && <p className="sub"><span className="spinner" /> checking {server.name}…</p>}
       {unsupported && (
         <div className="banner warn">
-          {status!.os} {status!.arch ?? ""}: persistent sessions and the nanoTunnel shell need a Linux server (x86_64, aarch64 or armv7).
+          {status!.os} {status!.arch ?? ""}: needs a Linux server (x86_64, aarch64 or armv7).
         </div>
       )}
       {busy && (

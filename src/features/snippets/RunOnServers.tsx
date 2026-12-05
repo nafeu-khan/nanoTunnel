@@ -5,6 +5,7 @@ import { api, authFor, errorText, protocolOf, ServerProfile } from "../../api";
 import { ask } from "../../ask";
 import { copyText } from "../../clipboard";
 import { Modal } from "../../components/Dialogs";
+import { InfoTip } from "../../components/InfoTip";
 import { I } from "../../icons";
 import { showMessage } from "../../promptText";
 import { useStore } from "../../store";
@@ -240,7 +241,11 @@ function RunOnServers() {
             onChange={(e) => setCmd(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) (e.preventDefault(), run()); }} />
           <div className="row rs-go">
-            <span className="hint">Runs once per server on its open connection, without a terminal (no sudo password prompt). Ctrl+Enter runs.</span>
+            <span className="hint">No terminal, no sudo prompt · Ctrl+Enter
+              <InfoTip label="How Run on servers works">
+                Runs once per server on its open connection, without a terminal, so there is no sudo password prompt. Ctrl+Enter runs.
+              </InfoTip>
+            </span>
             <button className="primary" disabled={running || !cmd.trim() || !targets.length} onClick={run}>
               <I n="bolt" /> Run on {targets.length} server{targets.length === 1 ? "" : "s"}
             </button>

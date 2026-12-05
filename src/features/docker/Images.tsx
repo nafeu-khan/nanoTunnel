@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { I } from "../../icons";
+import { InfoTip } from "../../components/InfoTip";
 import { errorText } from "../../api";
 import { CommandOutput, DfRow, dockerApi, Image } from "./api";
 import { glyph, Led, OutputModal } from "./util";
@@ -85,7 +86,8 @@ export function ImagesTab({ serverId, df, reloadDf }: { serverId: string; df: Df
           </div>
         ) : (
           <p className="sub">
-            Not loaded: <code>docker system df</code> scans every image and layer, so it only runs when you ask.{" "}
+            Not loaded.
+            <InfoTip label="Why disk usage is not loaded"><code>docker system df</code> scans every image and layer, so it only runs when you ask.</InfoTip>{" "}
             <button onClick={reloadDf}><I n="refresh" /> Load disk usage</button>
           </p>
         )}

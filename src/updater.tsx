@@ -6,6 +6,7 @@ import { useEffect } from "react";
 import { create } from "zustand";
 import { errorText } from "./api";
 import { I } from "./icons";
+import { InfoTip } from "./components/InfoTip";
 
 interface Support {
   canInstall: boolean;
@@ -119,7 +120,7 @@ function Progress() {
   const mb = (b: number) => (b / 1048576).toFixed(1);
   return (
     <p className="sub">
-      Downloading… {mb(done)} MB{total ? ` of ${mb(total)} MB` : ""}. The app restarts when it is installed.
+      Downloading… {mb(done)} MB{total ? ` of ${mb(total)} MB` : ""}. Restarts when done.
     </p>
   );
 }
@@ -159,7 +160,7 @@ export function UpdatesSection() {
       <h3>Updates</h3>
       <label className="check" style={{ display: "flex" }}>
         <input type="checkbox" checked={u.auto} onChange={(e) => u.setAuto(e.target.checked)} /> Check for updates at startup
-        (at most once a day; asks GitHub, not your servers)
+        <InfoTip label="About update checks">At most once a day; asks GitHub, not your servers.</InfoTip>
       </label>
       <div style={{ marginTop: 8 }}>
         {u.phase === "available" || u.phase === "installing" ? (

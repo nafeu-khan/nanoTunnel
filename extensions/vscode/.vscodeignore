@@ -1,0 +1,13 @@
+.vscode/**
+src/**
+test/**
+node_modules/**
+out/**
+**/*.map
+tsconfig.json
+esbuild.mjs
+DESIGN.md
+vitest.config.mts
+test-e2e/**
+out-e2e/**
+.vscode-test/**

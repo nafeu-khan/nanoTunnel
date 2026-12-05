@@ -121,3 +121,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
       - run: cargo test -p metrics-core -p ssh-core -p nt-keeper
+
+  # VS Code extension (extensions/vscode): bundle, typecheck, unit tests, then a .vsix.
+  # Integration tests skip themselves here (no dev sshd on :2222).
+  vscode-extension:
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: extensions/vscode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22 # vsce 4 needs require(esm): Node >= 22.12
+          cache: npm
+          cache-dependency-path: extensions/vscode/package-lock.json
+      - run: npm ci
+      - run: npm run build
+        env: { NODE_ENV: production }
+      - run: npx tsc --noEmit
+      - run: npm test
+      - run: npx vsce package --no-dependencies --allow-missing-repository
+      - uses: actions/upload-artifact@v4
+        with: { name: nanotunnel-vscode, path: extensions/vscode/*.vsix, if-no-files-found: error }

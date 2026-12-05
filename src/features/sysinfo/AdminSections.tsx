@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { I } from "../../icons";
+import { InfoTip } from "../../components/InfoTip";
 import { ask } from "../../ask";
 import { showMessage } from "../../promptText";
 import { forgetSudo, isSudoCancelled, sudoErrText, withSudo } from "../../sudo";
@@ -154,7 +155,9 @@ export function DiskUsage({ serverId }: { serverId: string }) {
             <label className={`si-auto${sudo ? " on" : ""}`} title="Run du as root, for folders your user cannot read">
               <input type="checkbox" checked={sudo} onChange={(e) => setSudo(e.target.checked)} /> use sudo
             </label>
-            <span className="sub">du -x -d1, low CPU/IO priority, {90} s limit; same filesystem only.</span>
+            <InfoTip label="How the scan runs">
+              Runs <code>du -x -d1</code> at low CPU/IO priority with a {90} s limit, on the same filesystem only.
+            </InfoTip>
           </form>
           <div className="ad-crumbs">
             <button className="link" onClick={() => scan("/")}>/</button>
@@ -296,7 +299,7 @@ export function Updates({ serverId }: { serverId: string }) {
         </div>
       </header>
       {err && <div className="banner error">{err}</div>}
-      {!info && !err && busy !== "check" && <div className="sub">Press Check to list pending package updates (apt, dnf, yum, apk, pacman).</div>}
+      {!info && !err && busy !== "check" && <div className="sub">Press Check to list pending updates. <InfoTip label="About update checks">Works with apt, dnf, yum, apk and pacman. Check is read-only and downloads no package lists.</InfoTip></div>}
       {info && (
         <>
           {info.message && <div className="sub">{info.message}</div>}
@@ -373,7 +376,7 @@ export function Firewall({ serverId }: { serverId: string }) {
         </div>
       </header>
       {err && <div className="banner error">{err}</div>}
-      {!info && !err && <div className="sub">Press Check to read the firewall status (read-only).</div>}
+      {!info && !err && <div className="sub">Press Check to read the firewall status. <InfoTip label="About the firewall check">Read-only: shows the ufw, firewalld, nftables or iptables status (through sudo).</InfoTip></div>}
       {info && !info.tool && <div className="sub">No firewall tool found (ufw, firewalld, nft, iptables).</div>}
       {info?.tool && (
         <>

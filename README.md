@@ -20,6 +20,7 @@ src/                  React UI: server list, xterm.js terminals, dashboard; src/
 dev/sshd/             throwaway OpenSSH containers for testing
 dev/ftpd/             throwaway vsftpd container (FTP, explicit and implicit FTPS) for testing
 dev/linux-build/      container with Tauri's Linux libraries (no sudo needed)
+extensions/vscode/    the nanoTunnel VS Code extension (TypeScript, ssh2); see below
 ```
 
 ## How monitoring stays cheap for the server
@@ -89,6 +90,21 @@ as a new app next to an old build, which can then be uninstalled; saved servers 
 
 Windows and macOS installers cannot be built on Linux: push a `v*` tag and
 `.github/workflows/release.yml` builds every platform and attaches the files to a draft release.
+
+## VS Code extension
+
+`extensions/vscode/` is nanoTunnel as a VS Code extension (it also works in VSCodium and Cursor). It
+gives you a Servers explorer, SSH terminals (with persistent sessions), SFTP files as a workspace
+folder, tunnels and a dashboard. Its own encrypted vault is kept on this computer only. If Microsoft's
+Remote-SSH is installed, the extension can also hand a server over to it: vault keys are served by a
+built-in ssh-agent and never written to disk. Import/Export reads and writes the desktop app's
+formats, including the encrypted `.ntbackup` (NTBK1). A backup made in one opens in the other.
+
+* Design and security rules: [extensions/vscode/DESIGN.md](extensions/vscode/DESIGN.md). User docs: [extensions/vscode/README.md](extensions/vscode/README.md).
+* Build and test in Docker: `NT_NET=host dev/run.sh sh -c 'cd extensions/vscode && npm ci && npm run build && npx tsc --noEmit && npm test'`.
+  The integration tests use `dev/sshd/run.sh` (:2222/:2223) and skip themselves when those servers are not running.
+* Package: `npm run package` gives a `.vsix`. Node >= 22.12 is needed for `vsce`; with the toolchain's Node 22.11, set
+  `NODE_OPTIONS=--experimental-require-module`. CI (`release.yml`, job `vscode-extension`) uploads the `.vsix` as an artifact.
 
 ## Security notes
 

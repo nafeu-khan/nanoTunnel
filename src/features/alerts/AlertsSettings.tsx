@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { errorText } from "../../api";
 import { useStore } from "../../store";
+import { InfoTip } from "../../components/InfoTip";
 import { alertsApi, buildServerConfig, Channels, defaultRules, hasChannel, TestResult } from "./api";
 import { useAlerts } from "./alertsStore";
 import { testLocalNotification } from "./engine";
@@ -94,8 +95,11 @@ export function AlertsSettings({ onClose }: { onClose: () => void }) {
             <h4>Default mode for servers</h4>
             <ModeSwitch value={g.defaultMode} onChange={(m) => m && setGlobal({ defaultMode: m })} />
             <p className="al-foot">
-              Each server can override this in its Alerts tab. <b>In app</b> adds no server load but only works while nanoTunnel runs and the window is open; a server
-              keeps 15 s sampling while minimized only if you set In app or Both on that server explicitly. <b>On server</b> installs a cron script that works with the app closed.
+              Each server can override this in its Alerts tab.
+              <InfoTip label="About alert modes">
+                <b>In app</b> adds no server load but only works while nanoTunnel runs and the window is open; a server
+                keeps 15 s sampling while minimized only if you set In app or Both on that server explicitly. <b>On server</b> installs a cron script that works with the app closed.
+              </InfoTip>
             </p>
             <div className="al-row">
               <label className="al-inline">
@@ -138,8 +142,11 @@ export function AlertsSettings({ onClose }: { onClose: () => void }) {
               </p>
             </div>
             <div className="al-callout warn">
-              <span className="nf">{G.shield}</span> These URLs and tokens are stored on this computer in <code>alerts.json</code> (owner-only file) and, when you install
-              on a server, in <code>~/.nanotunnel/alerts/alert.conf</code> (mode 600). Anyone with root on that server can read them.
+              <span className="nf">{G.shield}</span> Root on a server with alerts installed can read these.
+              <InfoTip label="Where tokens are stored">
+                These URLs and tokens are stored on this computer in <code>alerts.json</code> (owner-only file) and, when you install
+                on a server, in <code>~/.nanotunnel/alerts/alert.conf</code> (mode 600). Anyone with root on that server can read them.
+              </InfoTip>
             </div>
             <div className="al-row">
               {connected.length ? (
@@ -160,7 +167,10 @@ export function AlertsSettings({ onClose }: { onClose: () => void }) {
                 </>
               ) : (
                 <span className="muted">
-                  Channel tests run <code>alert.sh --test</code> on a server (messages are sent from there). Connect a server to test.
+                  Connect a server to test.
+                  <InfoTip label="About channel tests">
+                    Channel tests run <code>alert.sh --test</code> on a server (messages are sent from there).
+                  </InfoTip>
                 </span>
               )}
             </div>
