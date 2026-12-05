@@ -17,3 +17,6 @@ RUN mkdir -p $ANDROID_HOME/cmdline-tools \
  && chmod -R a+rwX $ANDROID_HOME
 RUN rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android \
  && chmod -R a+rwX /opt/rustup /opt/cargo
+# Gradle (Java) tries IPv6 first; Docker bridge networks usually have no IPv6 route, so its
+# downloads time out after 10 s ("Downloading ... gradle-*-bin.zip failed: timeout").
+ENV JAVA_TOOL_OPTIONS=-Djava.net.preferIPv4Stack=true

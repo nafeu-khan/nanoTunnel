@@ -88,6 +88,10 @@ jobs:
     needs: keeper
     runs-on: ubuntu-22.04
     steps:
+      # 4 Rust Android targets (~5 GB) + SDK/NDK + Gradle is tight on a runner's ~14 GB free.
+      # Drop preinstalled toolchains this job never uses (~10 GB).
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost && df -h /
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
@@ -106,13 +110,58 @@ jobs:
         with: { name: nt-keeper, path: target/keeper }
       - run: npm ci
       - name: Build APK
+        run: NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" npm run tauri android build -- --apk
+      # Optional signing, same as dev/sign-apk.sh. Runs only when both secrets exist:
+      #   ANDROID_KEYSTORE_B64 = base64 -w0 .cache/android-release.jks
+      #   ANDROID_KS_PASS      = contents of .cache/android-ks-pass
+      # Without them the job still uploads the unsigned APK (phones won't install it).
+      - name: Signing key present?
+        id: ks
         env:
-          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
-        run: npm run tauri android build -- --apk
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ANDROID_KS_PASS }}
+        run: echo "have=$([ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+      - name: Sign APK
+        if: steps.ks.outputs.have == 'yes'
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ANDROID_KS_PASS }}
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/37.0.0"
+          ks="$RUNNER_TEMP/release.jks"
+          echo "$KS_B64" | base64 -d > "$ks"
+          in=src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk
+          mkdir -p target
+          "$BT/zipalign" -f -p 4 "$in" "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" sign --ks "$ks" --ks-pass env:KS_PASS --out target/nanoTunnel_android_universal.apk "$RUNNER_TEMP/aligned.apk"
+          rm -f "$ks"
+          "$BT/apksigner" verify --print-certs target/nanoTunnel_android_universal.apk | head -3
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          path: |
+            target/nanoTunnel_android_universal.apk
+            src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+
+  # Attach the signed APK to the draft release that the desktop job created (tag builds only).
+  android-release:
+    needs: [android, desktop]
+    # Still attach when one desktop build failed (the draft release exists once any succeeded).
+    if: always() && github.ref_type == 'tag' && needs.android.result == 'success'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: android-apk, path: apk }
+      - name: Upload signed APK to the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          f=$(find apk -name nanoTunnel_android_universal.apk | head -1)
+          if [ -z "$f" ]; then echo "::warning::APK is unsigned (no ANDROID_KEYSTORE_B64/ANDROID_KS_PASS secrets); not attached."; exit 0; fi
+          cp "$f" "nanoTunnel_${GITHUB_REF_NAME}_android_universal.apk"
+          gh release upload "$GITHUB_REF_NAME" "nanoTunnel_${GITHUB_REF_NAME}_android_universal.apk" --clobber -R "$GITHUB_REPOSITORY"
 
   test:
     runs-on: ubuntu-22.04

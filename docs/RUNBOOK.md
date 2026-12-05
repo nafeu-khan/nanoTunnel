@@ -537,13 +537,21 @@ Each release:
 | Job | Runs on | Produces |
 |---|---|---|
 | `desktop` | `ubuntu-22.04`, `windows-latest`, `macos-latest` (aarch64), `macos-latest` (x86_64) | Tauri installers for each, uploaded by `tauri-apps/tauri-action` to a **draft** GitHub release named "nanoTunnel vX.Y.Z" (Linux on Ubuntu 22.04 for older glibc → runs on more distros) |
-| `android` | `ubuntu-22.04` | An **unsigned** APK, uploaded as a workflow artifact `android-apk` (not attached to the release) |
+| `android` | `ubuntu-22.04` | The APK as workflow artifact `android-apk`: unsigned, plus a signed `nanoTunnel_android_universal.apk` when the signing secrets are set (below) |
+| `android-release` | `ubuntu-22.04` | Tag builds only: attaches the signed APK to the draft release (skipped with a warning when there is no signed APK) |
 | `test` | `ubuntu-22.04` | `cargo test -p metrics-core -p ssh-core` |
 
 4. Open the draft release on GitHub, check the files, and publish it by hand.
-5. For Android, keep using the locally signed APK from `dev/sign-apk.sh` (the
-   CI one is unsigned and the keystore must not be uploaded unless you
-   deliberately set that up).
+5. For Android, either keep using the locally signed APK from `dev/sign-apk.sh`,
+   or let CI sign it by adding two repository secrets (Settings → Secrets and
+   variables → Actions). This puts your signing key on GitHub, so only do it
+   deliberately:
+   * `ANDROID_KEYSTORE_B64`: output of `base64 -w0 .cache/android-release.jks`
+   * `ANDROID_KS_PASS`: contents of `.cache/android-ks-pass`
+
+   With both set, CI signs with the same key as `dev/sign-apk.sh` (so phones
+   accept it as an update) and attaches `nanoTunnel_vX.Y.Z_android_universal.apk`
+   to the draft release. Without them, the CI APK stays unsigned.
 
 The workflow can also be started by hand (`workflow_dispatch`); with no tag,
 `tauri-action` has no release to attach files to, so use a tag for real
@@ -631,6 +639,7 @@ up over downloads (EV certificates no longer skip that).
 |---|---|
 | A command in `dev/run.sh` can't reach `127.0.0.1:2222` ("connection refused") | Inside the default bridge network `127.0.0.1` is the container. Prefix with `NT_NET=host`. |
 | `NT_IMAGE=nanotunnel-android ...` fails with "Unable to find image" | Build `nanotunnel-toolchain` first, then `docker build -t nanotunnel-android dev/android`. |
+| Android build: `Downloading https://services.gradle.org/... failed: timeout (10000ms)` | Java tries IPv6 first and the Docker network has none. The `nanotunnel-android` image sets `JAVA_TOOL_OPTIONS=-Djava.net.preferIPv4Stack=true`; rebuild an older image with `docker build -t nanotunnel-android dev/android`. |
 | App window blank/white | (a) The binary was built without the embedded frontend: build with `npm run tauri build`, not plain `cargo build --release`. (b) WebKitGTK rendering in containers/VMs or with some GPU drivers: set `WEBKIT_DISABLE_DMABUF_RENDERER=1` (and in a container also `LIBGL_ALWAYS_SOFTWARE=1`), as `dev/gui.sh`, `dev/test-installers.sh` and `docker/Dockerfile` do. Users seeing this on a real Linux desktop can launch with `WEBKIT_DISABLE_DMABUF_RENDERER=1 nanotunnel-desktop`. |
 | AppImage won't start, error mentions `libEGL` / `libGL` | The AppImage relies on the system's GPU driver libraries. Every normal desktop has them; minimal systems/containers need `libegl1 libgl1` (see `dev/test-installers.sh`). |
 | AppImage complains about FUSE | Set `APPIMAGE_EXTRACT_AND_RUN=1` (dev/run.sh does), or install `libfuse2` on the user's system. |
