@@ -130,7 +130,16 @@ jobs:
           set -euo pipefail
           BT="$ANDROID_HOME/build-tools/37.0.0"
           ks="$RUNNER_TEMP/release.jks"
-          echo "$KS_B64" | base64 -d > "$ks"
+          # Tolerate how the secret was pasted: line breaks, spaces, CRLF, and the
+          # -----BEGIN/END----- lines that Windows `certutil -encode` adds.
+          printf %s "$KS_B64" | sed -E 's/-----[^-]*-----//g' | tr -d ' \r\n\t' > "$RUNNER_TEMP/ks.b64"
+          if ! base64 -d "$RUNNER_TEMP/ks.b64" > "$ks" 2>/dev/null || [ ! -s "$ks" ]; then
+            echo "::error::ANDROID_KEYSTORE_B64 is not valid base64 of the keystore file. Recreate it with: base64 -w0 .cache/android-release.jks (see docs/RUNBOOK.md)"
+            rm -f "$ks" "$RUNNER_TEMP/ks.b64"; exit 1
+          fi
+          rm -f "$RUNNER_TEMP/ks.b64"
+          # Also strip a trailing newline/CR from the password secret.
+          KS_PASS=$(printf %s "$KS_PASS" | tr -d '\r\n'); export KS_PASS
           in=src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk
           mkdir -p target
           "$BT/zipalign" -f -p 4 "$in" "$RUNNER_TEMP/aligned.apk"
