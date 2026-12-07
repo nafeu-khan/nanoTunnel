@@ -331,6 +331,8 @@ button.link { background: none; border: 0; color: var(--cyan); padding: 2px 0; }
 .tunnel-form label.check { flex-direction: row; align-items: center; padding-bottom: 8px; }
 .tunnel-form input:not([type=checkbox]) { width: 100px; }
 .tunnel-form label.grow input { width: 100%; }
+.web-form { margin-bottom: 10px; }
+.web-form label.grow { max-width: 420px; }
 .tunnel-form .arrow { padding-bottom: 8px; color: var(--cyan); }
 .tunnel-list { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
 .tunnel { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; }

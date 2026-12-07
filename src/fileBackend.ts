@@ -23,6 +23,8 @@ export interface FileBackend {
   removeMany: (paths: string[], onProgress: Channel<Progress>) => Promise<BulkReport>;
   moveMany: (paths: string[], destDir: string) => Promise<BulkReport>;
   downloadMany: (paths: string[], localDir: string, onProgress: Channel<Progress>) => Promise<BulkReport>;
+  /** Files and folders (recursively) into `remoteDir`. Progress in bytes, total 0 while scanning. */
+  uploadMany: (locals: string[], remoteDir: string, onProgress: Channel<Progress>) => Promise<BulkReport>;
   /** Octal mode like "644". Only where the protocol has it in the UI (FTP: SITE CHMOD). */
   chmod?: (path: string, mode: string) => Promise<void>;
 }
@@ -41,6 +43,7 @@ const sftp = (id: string): FileBackend => ({
   removeMany: (ps, ch) => api.removeMany(id, ps, ch),
   moveMany: (ps, d) => api.moveMany(id, ps, d),
   downloadMany: (ps, l, ch) => api.downloadMany(id, ps, l, ch),
+  uploadMany: (ls, d, ch) => api.uploadMany(id, ls, d, ch),
 });
 
 const ftp = (id: string): FileBackend => ({
@@ -57,6 +60,7 @@ const ftp = (id: string): FileBackend => ({
   removeMany: (ps, ch) => ftpApi.removeMany(id, ps, ch),
   moveMany: (ps, d) => ftpApi.moveMany(id, ps, d),
   downloadMany: (ps, l, ch) => ftpApi.downloadMany(id, ps, l, ch),
+  uploadMany: (ls, d, ch) => ftpApi.uploadMany(id, ls, d, ch),
   chmod: (p, m) => ftpApi.chmod(id, p, m),
 });
 

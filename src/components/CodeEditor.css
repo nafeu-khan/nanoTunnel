@@ -1,0 +1,27 @@
+/* Code editor: transparent <textarea> over a highlighted <pre>. VS Code Dark+ / Light+ colours. */
+.code-editor {
+  --ce-bg: #1e1e1e; --ce-fg: #d4d4d4; --ce-sel: #264f78;
+  --ce-k: #569cd6; --ce-x: #c586c0; --ce-s: #ce9178; --ce-c: #6a9955; --ce-n: #b5cea8; --ce-f: #dcdcaa;
+  --ce-y: #4ec9b0; --ce-p: #9cdcfe; --ce-g: #569cd6; --ce-e: #d7ba7d;
+  position: relative; flex: 1; min-height: 0; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; background: var(--ce-bg);
+}
+:root[data-theme="light"] .code-editor {
+  --ce-bg: #ffffff; --ce-fg: #000000; --ce-sel: #add6ff;
+  --ce-k: #0000ff; --ce-x: #af00db; --ce-s: #a31515; --ce-c: #008000; --ce-n: #098658; --ce-f: #795e26;
+  --ce-y: #267f99; --ce-p: #001080; --ce-g: #800000; --ce-e: #800000;
+}
+.modal.editor .code-editor pre, .modal.editor .code-editor textarea {
+  position: absolute; inset: 0; margin: 0; padding: 10px; border: 0; border-radius: 0; box-sizing: border-box;
+  font: 13px/1.5 var(--mono); font-feature-settings: inherit; letter-spacing: 0; tab-size: 4;
+  white-space: pre; overflow-wrap: normal; word-break: normal;
+}
+.code-editor pre { overflow: hidden; color: var(--ce-fg); pointer-events: none; }
+.modal.editor .code-editor textarea {
+  width: 100%; height: 100%; resize: none; overflow: auto; outline: none;
+  background: transparent; color: transparent; caret-color: var(--ce-fg); -webkit-text-fill-color: transparent;
+}
+.modal.editor .code-editor.plain textarea { color: var(--ce-fg); -webkit-text-fill-color: var(--ce-fg); }
+.code-editor textarea::selection { background: var(--ce-sel); }
+.t-k { color: var(--ce-k); } .t-x { color: var(--ce-x); } .t-s { color: var(--ce-s); } .t-c { color: var(--ce-c); }
+.t-n { color: var(--ce-n); } .t-f { color: var(--ce-f); } .t-y { color: var(--ce-y); } .t-p { color: var(--ce-p); }
+.t-g { color: var(--ce-g); } .t-e { color: var(--ce-e); } .t-h { color: var(--ce-k); }

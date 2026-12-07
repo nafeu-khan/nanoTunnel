@@ -52,4 +52,6 @@ export const ftpApi = {
   moveMany: (serverId: string, paths: string[], destDir: string) => invoke<BulkReport>("ftp_move_many", { serverId, paths, destDir }),
   downloadMany: (serverId: string, paths: string[], localDir: string, onProgress: Channel<Progress>) =>
     invoke<BulkReport>("ftp_download_many", { serverId, paths, localDir, onProgress }),
+  uploadMany: (serverId: string, locals: string[], remoteDir: string, onProgress: Channel<Progress>) =>
+    invoke<BulkReport>("ftp_upload_many", { serverId, locals, remoteDir, onProgress }),
 };

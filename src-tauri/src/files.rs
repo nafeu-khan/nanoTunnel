@@ -127,6 +127,19 @@ pub async fn files_download_many(
     session(&state, &server_id)?.download_many(&paths, &local_dir, throttled(on_progress)).await.map_err(e)
 }
 
+/// Uploads local files and folders (recursively) into `remote_dir`. Progress in
+/// bytes; `total` is 0 while scanning.
+#[tauri::command]
+pub async fn files_upload_many(
+    state: State<'_, AppState>,
+    server_id: String,
+    locals: Vec<PathBuf>,
+    remote_dir: String,
+    on_progress: Channel<Progress>,
+) -> CmdResult<BulkReport> {
+    session(&state, &server_id)?.upload_many(&locals, &remote_dir, throttled(on_progress)).await.map_err(e)
+}
+
 #[tauri::command]
 pub async fn ssh_config_import() -> CmdResult<Vec<ImportedHost>> {
     ssh_core::ssh_config::read_user_config().map_err(|e| e.to_string())

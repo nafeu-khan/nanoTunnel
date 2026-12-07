@@ -1,6 +1,7 @@
 //! SSH engine: one multiplexed connection per server.
 
 pub mod admin;
+pub mod archive;
 pub mod alerts;
 pub mod authkeys;
 pub mod broadcast;

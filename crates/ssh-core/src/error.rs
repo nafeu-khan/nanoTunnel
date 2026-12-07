@@ -60,6 +60,9 @@ pub enum Error {
     /// FTPS certificate that failed validation and is not trusted by the user (yet).
     #[error("the FTPS certificate of {host}:{port} is not trusted ({reason}). SHA-256 fingerprint {fingerprint}")]
     CertUntrusted { host: String, port: u16, fingerprint: String, reason: String, changed: bool },
+    /// Files → Extract (archive module): a readable reason, shown as is.
+    #[error("{0}")]
+    Archive(String),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

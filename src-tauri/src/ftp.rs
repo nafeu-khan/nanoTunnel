@@ -171,3 +171,14 @@ pub async fn ftp_download_many(
 ) -> CmdResult<BulkReport> {
     session(&state, &server_id)?.download_many(&paths, &local_dir, throttled(on_progress)).await.map_err(e)
 }
+
+#[tauri::command]
+pub async fn ftp_upload_many(
+    state: State<'_, FtpState>,
+    server_id: String,
+    locals: Vec<PathBuf>,
+    remote_dir: String,
+    on_progress: Channel<Progress>,
+) -> CmdResult<BulkReport> {
+    session(&state, &server_id)?.upload_many(&locals, &remote_dir, throttled(on_progress)).await.map_err(e)
+}

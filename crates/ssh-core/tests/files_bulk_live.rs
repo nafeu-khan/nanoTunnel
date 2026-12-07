@@ -122,6 +122,28 @@ async fn bulk_actions() {
             // Never overwrites.
             let r = s.download_many(&[format!("{base}/outside/keep.txt")], &local, |_, _| {}).await.unwrap();
             assert_eq!((r.done, r.failed), (0, 1), "{r:?}");
+
+            // Upload: a local folder (recursive, links skipped) and a file.
+            let up = local.join("up");
+            std::fs::create_dir_all(up.join("site/css")).unwrap();
+            std::fs::create_dir_all(up.join("site/empty")).unwrap();
+            std::fs::write(up.join("site/index.html"), "<p>hi</p>").unwrap();
+            std::fs::write(up.join("site/css/a.css"), "a{}").unwrap();
+            std::fs::write(up.join("one.txt"), "one").unwrap();
+            std::os::unix::fs::symlink(&up, up.join("site/loop")).unwrap();
+            let mut prog = (0, 0);
+            let r = s.upload_many(&[up.join("site"), up.join("one.txt")], &base, |d, t| prog = (d, t)).await.unwrap();
+            assert_eq!((r.done, r.failed, r.skipped.len()), (3, 0, 1), "{r:?}");
+            assert_eq!(prog, (r.bytes, r.bytes));
+            assert_eq!(sh(&s, &format!("cat {}", sh_quote(&format!("{base}/site/css/a.css")))).await, "a{}");
+            assert!(exists(&s, &format!("{base}/site/empty")).await);
+            assert!(!exists(&s, &format!("{base}/site/loop")).await);
+            // Again into the existing folder: merged, existing files are errors, new ones go up.
+            std::fs::write(up.join("site/css/new.css"), "b{}").unwrap();
+            let r = s.upload_many(&[up.join("site")], &base, |_, _| {}).await.unwrap();
+            assert_eq!((r.done, r.failed), (1, 2), "{r:?}");
+            assert!(exists(&s, &format!("{base}/site/css/new.css")).await);
+            sh(&s, &format!("rm -rf -- {}", sh_quote(&format!("{base}/site")))).await;
             std::fs::remove_dir_all(&local).unwrap();
             let r = s.remove_many(&[tree], |_, _| {}).await.unwrap();
             assert_eq!(r.failed, 0, "{r:?}");

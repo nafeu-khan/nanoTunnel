@@ -3,6 +3,7 @@ import { I } from "../icons";
 import { api, errorText, ServerProfile, TunnelEntry, TunnelKind, TunnelSpec } from "../api";
 import { useStore } from "../store";
 import { InfoTip } from "./InfoTip";
+import { openTerminalLink } from "../openLink";
 
 const kindOf = (t: TunnelSpec): TunnelKind => t.kind ?? "local";
 /** Same tunnel (ignores the "start on connect" flag). */
@@ -24,6 +25,25 @@ export function Tunnels({ server }: { server: ServerProfile }) {
   const [err, setErr] = useState("");
   const [form, setForm] = useState({ kind: "local" as TunnelKind, localPort: "", remoteHost: "127.0.0.1", remotePort: "", lan: false, autoStart: false });
   const saved = server.tunnels ?? [];
+  // Simple browser: last address per server (local only).
+  const webKey = `nt.web.${server.id}`;
+  const [web, setWeb] = useState(() => localStorage.getItem(webKey) ?? "");
+  const [opening, setOpening] = useState(false);
+  const openWeb = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!web.trim()) return;
+    setErr("");
+    setOpening(true);
+    try {
+      localStorage.setItem(webKey, web.trim());
+      const r = await api.browserOpen(server.id, server.name, web.trim());
+      if (!r.window) await openTerminalLink(r.url);
+      api.listTunnels(server.id).then(setRunning, () => {});
+    } catch (x) {
+      setErr(errorText(x));
+    }
+    setOpening(false);
+  };
 
   // Local bookkeeping only: refreshing this list sends nothing to the server.
   useEffect(() => {
@@ -77,6 +97,17 @@ export function Tunnels({ server }: { server: ServerProfile }) {
 
   return (
     <div className="tunnels">
+      <form className="tunnel-form web-form" onSubmit={openWeb}>
+        <label className="grow">Open in browser
+          <input placeholder="localhost:3000" value={web} onChange={(e) => setWeb(e.target.value)} spellCheck={false} autoCapitalize="off" />
+        </label>
+        <button className="primary" disabled={opening || !web.trim()}><I n="network" /> {opening ? "Opening…" : "Open"}</button>
+        <InfoTip label="About the browser">
+          Opens a web page that only the server can reach (for example a port blocked by the firewall) through this SSH connection.
+          Type a port, host:port or a full address. The window has Back, Reload and Developer tools (F12: console, network) in its menu;
+          closing it stops its tunnel. Nothing is kept after it closes.
+        </InfoTip>
+      </form>
       <form className="tunnel-form" onSubmit={add}>
         <label title={KINDS.find((x) => x.kind === k)?.hint}>Type
           <select value={k} onChange={(e) => setForm({ ...form, kind: e.target.value as TunnelKind })}>

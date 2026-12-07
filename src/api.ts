@@ -251,9 +251,21 @@ export const api = {
   /** Into the local folder `localDir`, folders recursively; never overwrites. Progress in bytes. */
   downloadMany: (serverId: string, paths: string[], localDir: string, onProgress: Channel<Progress>) =>
     invoke<BulkReport>("files_download_many", { serverId, paths, localDir, onProgress }),
+  /** Extract an archive on the server into folder `dest` (single .gz/.bz2/.xz/.zst: to file `dest`).
+   *  "exists" when `dest` is already there and `overwrite` is false. SSH only. */
+  extract: (serverId: string, archive: string, dest: string, overwrite: boolean) =>
+    invoke<{ status: "done" | "exists"; dest: string }>("files_extract", { serverId, archive, dest, overwrite }),
+  /** Local files and folders (recursively) into `remoteDir`; never overwrites files, merges into an
+   *  existing folder. Links inside folders are skipped. Progress in bytes, total 0 while scanning. */
+  uploadMany: (serverId: string, locals: string[], remoteDir: string, onProgress: Channel<Progress>) =>
+    invoke<BulkReport>("files_upload_many", { serverId, locals, remoteDir, onProgress }),
 
   startTunnel: (serverId: string, spec: TunnelSpec) => invoke<TunnelEntry>("tunnel_start", { serverId, spec }),
   stopTunnel: (id: number) => invoke<void>("tunnel_stop", { id }),
+  /** Simple browser: tunnel to `target` (e.g. "3000", "localhost:8080/admin") from the server and open a
+   *  window on it (desktop). `window` false on Android: open `url` in the system browser. Closing stops the tunnel. */
+  browserOpen: (serverId: string, serverName: string, target: string) =>
+    invoke<{ url: string; tunnelId: number; window: boolean }>("browser_open", { serverId, serverName, target }),
   listTunnels: (serverId: string) => invoke<TunnelEntry[]>("tunnel_list", { serverId }),
 
   /** One exec, on demand: which of tmux/screen exists and its sessions. */

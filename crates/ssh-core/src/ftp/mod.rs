@@ -22,7 +22,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
-use crate::files::{check_delete_target, join, BulkReport, EntryKind, ItemError, Listing, RemoteEntry, TextFile, MAX_EDIT_BYTES, MAX_ERRORS};
+use crate::files::{check_delete_target, join, rel_parent, scan_upload, BulkReport, EntryKind, ItemError, Listing, RemoteEntry, TextFile, UploadPlan, MAX_EDIT_BYTES, MAX_ERRORS};
 use crate::{Error, Result};
 pub use tls::CertTrust;
 
@@ -569,13 +569,37 @@ impl FtpSession {
         let name = local.file_name().and_then(|n| n.to_str()).ok_or_else(|| Error::InvalidName(local.display().to_string()))?;
         check_name(name)?;
         check_path(remote_dir)?;
-        let remote = join(remote_dir, name);
-        let part = join(remote_dir, &format!("{name}.nanotunnel-part"));
-        let mut src = tokio::fs::File::open(local).await?;
-        let total = src.metadata().await?.len();
         let mut g = self.inner.lock().await;
         let c = self.ready(&mut g).await?;
-        let r = async {
+        let r = Self::stor_from(c, local, remote_dir, &mut progress).await;
+        Self::after(&mut g, r)?
+    }
+
+    /// [`Self::upload`] on an open connection. The outer error is the connection's,
+    /// the inner one this file's.
+    async fn stor_from(
+        c: &mut Conn,
+        local: &Path,
+        remote_dir: &str,
+        progress: &mut (dyn FnMut(u64, u64) + Send),
+    ) -> std::result::Result<Result<String>, FtpError> {
+        let Some(name) = local.file_name().and_then(|n| n.to_str()) else {
+            return Ok(Err(Error::InvalidName(local.display().to_string())));
+        };
+        if let Err(e) = check_name(name).and_then(|()| check_path(remote_dir)) {
+            return Ok(Err(e));
+        }
+        let remote = join(remote_dir, name);
+        let part = join(remote_dir, &format!("{name}.nanotunnel-part"));
+        let mut src = match tokio::fs::File::open(local).await {
+            Ok(f) => f,
+            Err(e) => return Ok(Err(e.into())),
+        };
+        let total = match src.metadata().await {
+            Ok(m) => m.len(),
+            Err(e) => return Ok(Err(e.into())),
+        };
+        {
             if Self::exists(c, &remote).await? {
                 return Ok(Err(Error::Exists(remote.clone())));
             }
@@ -625,8 +649,6 @@ impl FtpSession {
             }
             unreachable!()
         }
-        .await;
-        Self::after(&mut g, r)?
     }
 
     // ── bulk actions (multi-select) ──
@@ -796,6 +818,69 @@ impl FtpSession {
                 }
                 base += size;
                 progress(base, total);
+            }
+            Ok(())
+        }
+        .await;
+        Self::after(&mut g, r)?;
+        Ok(report)
+    }
+
+    /// Uploads local files and folders (recursively) into `remote_dir`. Folders are
+    /// created (an existing remote folder is merged into); files never overwrite.
+    /// Links and special files inside folders are skipped. Progress in bytes
+    /// (total 0 while scanning).
+    pub async fn upload_many(&self, locals: &[PathBuf], remote_dir: &str, mut progress: impl FnMut(u64, u64) + Send) -> Result<BulkReport> {
+        check_path(remote_dir)?;
+        progress(0, 0);
+        let (UploadPlan { dirs, files }, mut report) = scan_upload(locals, check_name).await?;
+        let mut g = self.inner.lock().await;
+        let c = self.ready(&mut g).await?;
+        let dest = Self::resolve(&c.home, remote_dir);
+        let r = async {
+            let mut ok_dirs: std::collections::HashSet<&str> = std::collections::HashSet::new();
+            for rel in &dirs {
+                if rel_parent(rel).is_some_and(|p| !ok_dirs.contains(p)) {
+                    continue; // its parent failed (already reported)
+                }
+                let remote = join(&dest, rel);
+                match c.ftp.mkdir(&remote).await {
+                    Ok(()) => {
+                        ok_dirs.insert(rel);
+                    }
+                    Err(e) if is_conn_err(&e) => return Err(e),
+                    // Already there: merge only into a real folder (links are listed as links).
+                    Err(e) => match Self::stat(c, &remote).await? {
+                        Some(st) if st.kind == EntryKind::Dir => {
+                            ok_dirs.insert(rel);
+                        }
+                        Some(_) => fail(&mut report, &remote, Error::Exists(remote.clone())),
+                        None => fail(&mut report, &remote, ftp_err(e)),
+                    },
+                }
+            }
+            let total: u64 = files.iter().map(|f| f.2).sum();
+            let mut base = 0u64;
+            progress(0, total);
+            for (local, rel, size) in &files {
+                let size = *size;
+                if !rel.is_empty() && !ok_dirs.contains(rel.as_str()) {
+                    base += size;
+                    continue;
+                }
+                let dir = if rel.is_empty() { dest.clone() } else { join(&dest, rel) };
+                let mut p = |d: u64, _t: u64| progress(base + d.min(size), total);
+                match Self::stor_from(c, local, &dir, &mut p).await {
+                    Ok(Ok(_)) => {
+                        report.done += 1;
+                        report.bytes += size;
+                    }
+                    Ok(Err(e)) => fail(&mut report, &local.display().to_string(), e),
+                    Err(e) if is_conn_err(&e) => return Err(e),
+                    Err(e) => fail(&mut report, &local.display().to_string(), ftp_err(e)),
+                }
+                base += size;
+                progress(base.min(total), total);
             }
             Ok(())
         }

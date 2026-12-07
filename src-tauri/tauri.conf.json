@@ -11,7 +11,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{ "title": "nanoTunnel", "width": 1280, "height": 800, "minWidth": 360, "minHeight": 480 }],
+    "windows": [{ "title": "nanoTunnel", "devtools": false, "width": 1280, "height": 800, "minWidth": 360, "minHeight": 480 }],
     "security": {
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
     }

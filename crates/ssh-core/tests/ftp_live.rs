@@ -121,6 +121,27 @@ async fn exercise(s: &FtpSession, tag: &str) {
     let again = s.download_many(std::slice::from_ref(&renamed), &into, |_, _| {}).await.unwrap();
     assert_eq!(again.failed, 1, "never overwrites local files");
 
+    // Upload a local folder (recursive, links skipped) and a file; again = merge.
+    let up = local.join("up");
+    std::fs::create_dir_all(up.join("site/css")).unwrap();
+    std::fs::create_dir_all(up.join("site/empty")).unwrap();
+    std::fs::write(up.join("site/index.html"), "<p>hi</p>").unwrap();
+    std::fs::write(up.join("site/css/a.css"), "a{}").unwrap();
+    std::fs::write(up.join("one.txt"), "one").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&up, up.join("site/loop")).unwrap();
+    let mut prog = (0, 0);
+    let r = s.upload_many(&[up.join("site"), up.join("one.txt")], &base, |d, t| prog = (d, t)).await.expect("upload_many");
+    assert_eq!((r.done, r.failed), (3, 0), "{:?}", r.errors);
+    assert_eq!(prog, (r.bytes, r.bytes));
+    assert_eq!(s.open_text(&format!("{base}/site/css/a.css")).await.unwrap().content, "a{}");
+    assert!(s.is_dir(&format!("{base}/site/empty")).await.unwrap());
+    std::fs::write(up.join("site/css/new.css"), "b{}").unwrap();
+    let r = s.upload_many(&[up.join("site")], &base, |_, _| {}).await.unwrap();
+    assert_eq!((r.done, r.failed), (1, 2), "{:?}", r.errors);
+    let r = s.remove_many(&[format!("{base}/site"), format!("{base}/one.txt")], |_, _| {}).await.unwrap();
+    assert_eq!(r.failed, 0, "{:?}", r.errors);
+
     // Move into a sub folder, and refuse moving a folder into itself.
     let r = s.move_many(std::slice::from_ref(&renamed), &ab).await.unwrap();
     assert_eq!((r.done, r.failed), (1, 0));

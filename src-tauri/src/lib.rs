@@ -10,6 +10,8 @@ mod android_jni;
 mod conn;
 mod cron;
 mod docker;
+mod archive;
+mod browser;
 mod files;
 mod ftp;
 mod keys;
@@ -364,6 +366,9 @@ pub fn run() {
             files::files_remove_many,
             files::files_move_many,
             files::files_download_many,
+            archive::files_extract,
+            browser::browser_open,
+            files::files_upload_many,
             ftp::ftp_connect,
             ftp::ftp_trust_cert,
             ftp::ftp_disconnect,
@@ -380,6 +385,7 @@ pub fn run() {
             ftp::ftp_remove_many,
             ftp::ftp_move_many,
             ftp::ftp_download_many,
+            ftp::ftp_upload_many,
             files::ssh_config_import,
             tunnel_start,
             tunnel_stop,

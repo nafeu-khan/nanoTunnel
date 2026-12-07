@@ -454,6 +454,116 @@ fn base_name(path: &str) -> &str {
     path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
 }
 
+/// What a bulk upload will send, read from the local disk.
+#[derive(Debug, Default)]
+pub(crate) struct UploadPlan {
+    /// Remote folders to create, relative to the target folder (`a`, `a/b` …), parents first.
+    pub dirs: Vec<String>,
+    /// (local file, remote folder relative to the target — "" is the target itself, size).
+    pub files: Vec<(std::path::PathBuf, String, u64)>,
+}
+
+/// Reads the chosen local items for an upload. The chosen items themselves are
+/// followed (a link the user picked is what they meant); below a folder, links,
+/// devices, FIFOs and sockets are listed in `report.skipped`, never followed.
+/// Every name must pass `check` (it becomes a remote name).
+pub(crate) fn plan_upload(locals: &[std::path::PathBuf], check: fn(&str) -> Result<()>, report: &mut BulkReport) -> UploadPlan {
+    let mut plan = UploadPlan::default();
+    let name_ok = |n: Option<&std::ffi::OsStr>, shown: &str, report: &mut BulkReport| -> Option<String> {
+        let Some(n) = n.and_then(|n| n.to_str()) else {
+            report.fail(shown, Error::InvalidName(shown.to_string()));
+            return None;
+        };
+        match check(n) {
+            Ok(()) => Some(n.to_string()),
+            Err(e) => {
+                report.fail(shown, e);
+                None
+            }
+        }
+    };
+    for local in locals {
+        let shown = local.display().to_string();
+        let Some(name) = name_ok(local.file_name(), &shown, report) else { continue };
+        let md = match std::fs::metadata(local) {
+            Ok(m) => m,
+            Err(e) => {
+                report.fail(&shown, e);
+                continue;
+            }
+        };
+        if md.is_file() {
+            plan.files.push((local.clone(), String::new(), md.len()));
+            continue;
+        }
+        if !md.is_dir() {
+            report.skipped.push(shown);
+            continue;
+        }
+        plan.dirs.push(name.clone());
+        let mut queue = std::collections::VecDeque::from([(local.clone(), name)]);
+        while let Some((dir, rel)) = queue.pop_front() {
+            let mut entries = Vec::new();
+            match std::fs::read_dir(&dir) {
+                Ok(rd) => {
+                    for e in rd {
+                        match e {
+                            Ok(e) => entries.push(e),
+                            Err(err) => report.fail(&dir.display().to_string(), err),
+                        }
+                    }
+                }
+                Err(err) => {
+                    report.fail(&dir.display().to_string(), err);
+                    continue;
+                }
+            }
+            entries.sort_by_key(|e| e.file_name());
+            for e in entries {
+                let path = e.path();
+                let shown = path.display().to_string();
+                let Some(n) = name_ok(Some(&e.file_name()), &shown, report) else { continue };
+                // DirEntry::file_type does not follow links.
+                let ft = match e.file_type() {
+                    Ok(t) => t,
+                    Err(err) => {
+                        report.fail(&shown, err);
+                        continue;
+                    }
+                };
+                if ft.is_dir() {
+                    let child = format!("{rel}/{n}");
+                    plan.dirs.push(child.clone());
+                    queue.push_back((path, child));
+                } else if ft.is_file() {
+                    let size = e.metadata().map_or(0, |m| m.len());
+                    plan.files.push((path, rel.clone(), size));
+                } else {
+                    report.skipped.push(shown);
+                }
+            }
+        }
+    }
+    plan
+}
+
+/// [`plan_upload`] off the async runtime (a big tree takes a while to read).
+pub(crate) async fn scan_upload(locals: &[std::path::PathBuf], check: fn(&str) -> Result<()>) -> Result<(UploadPlan, BulkReport)> {
+    let locals = locals.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let mut report = BulkReport::default();
+        let plan = plan_upload(&locals, check, &mut report);
+        (plan, report)
+    })
+    .await
+    .map_err(|e| Error::Io(std::io::Error::other(e)))
+}
+
+/// The relative parent of a plan folder (`a/b` → `a`), `None` for a top-level one.
+pub(crate) fn rel_parent(rel: &str) -> Option<&str> {
+    rel.rsplit_once('/').map(|(p, _)| p)
+}
+
 /// A folder tree read without following links. `dirs` is breadth-first, so
 /// every parent comes before its children (reverse it to remove bottom-up).
 #[derive(Default)]
@@ -781,6 +891,63 @@ impl SshSession {
         }
         Ok(report)
     }
+
+    /// Uploads local files and whole folders into `remote_dir`, each under its
+    /// own name. Folders are created remotely (an existing remote folder of the
+    /// same name is merged into); files never overwrite: an existing remote name
+    /// is an error for that file. Links and special files inside folders are
+    /// skipped. `progress(done_bytes, total_bytes)`; total is 0 while scanning.
+    pub async fn upload_many(
+        &self,
+        locals: &[std::path::PathBuf],
+        remote_dir: &str,
+        mut progress: impl FnMut(u64, u64) + Send,
+    ) -> Result<BulkReport> {
+        let sftp = self.sftp().await?;
+        progress(0, 0);
+        let (UploadPlan { dirs, files }, mut report) = scan_upload(locals, check_name).await?;
+        // Folders that exist remotely as real folders (made now or already there).
+        let mut ok_dirs: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for rel in &dirs {
+            if rel_parent(rel).is_some_and(|p| !ok_dirs.contains(p)) {
+                continue; // its parent failed (already reported)
+            }
+            let remote = join(remote_dir, rel);
+            match sftp.create_dir(remote.as_str()).await {
+                Ok(()) => {
+                    ok_dirs.insert(rel);
+                }
+                // Already there: merge only into a real folder, never through a link.
+                Err(err) => match sftp.symlink_metadata(remote.as_str()).await {
+                    Ok(md) if md.is_dir() => {
+                        ok_dirs.insert(rel);
+                    }
+                    Ok(_) => report.fail(&remote, Error::Exists(remote.clone())),
+                    Err(_) => report.fail(&remote, Error::from(err)),
+                },
+            }
+        }
+        let total: u64 = files.iter().map(|f| f.2).sum();
+        let mut base = 0u64;
+        progress(0, total);
+        for (local, rel, size) in files {
+            if !rel.is_empty() && !ok_dirs.contains(rel.as_str()) {
+                base += size;
+                continue;
+            }
+            let dir = if rel.is_empty() { remote_dir.to_string() } else { join(remote_dir, &rel) };
+            match self.upload(&local, &dir, |d, _| progress(base + d.min(size), total)).await {
+                Ok(_) => {
+                    report.done += 1;
+                    report.bytes += size;
+                }
+                Err(e) => report.fail(&local.display().to_string(), e),
+            }
+            base += size;
+            progress(base.min(total), total);
+        }
+        Ok(report)
+    }
 }
 
 pub(crate) fn parse_passwd(s: &str) -> std::collections::HashMap<u32, String> {
@@ -838,6 +1005,36 @@ mod tests {
         assert!(check_local_name("..").is_err());
         assert_eq!(base_name("/a/b/c"), "c");
         assert_eq!(base_name("/a/b/"), "b");
+    }
+
+    #[test]
+    fn upload_plan_walks_without_following_links() {
+        let root = std::env::temp_dir().join(format!("nt-plan-{:x}", random_u64()));
+        let top = root.join("site");
+        std::fs::create_dir_all(top.join("css/empty")).unwrap();
+        std::fs::write(top.join("index.html"), b"12345").unwrap();
+        std::fs::write(top.join("css/a.css"), b"abc").unwrap();
+        let single = root.join("one.txt");
+        std::fs::write(&single, b"xy").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&root, top.join("loop")).unwrap();
+            std::os::unix::fs::symlink(&single, top.join("link.txt")).unwrap();
+        }
+        let mut report = BulkReport::default();
+        let plan = plan_upload(&[top.clone(), single.clone(), root.join("missing")], check_name, &mut report);
+        assert_eq!(plan.dirs, ["site", "site/css", "site/css/empty"]);
+        let files: Vec<(String, &str, u64)> =
+            plan.files.iter().map(|(p, rel, n)| (p.file_name().unwrap().to_string_lossy().into_owned(), rel.as_str(), *n)).collect();
+        let want: Vec<(String, &str, u64)> =
+            vec![("index.html".into(), "site", 5), ("a.css".into(), "site/css", 3), ("one.txt".into(), "", 2)];
+        assert_eq!(files, want);
+        #[cfg(unix)]
+        assert_eq!(report.skipped.len(), 2, "{:?}", report.skipped);
+        assert_eq!(report.failed, 1, "missing item is an error: {:?}", report.errors);
+        assert_eq!(rel_parent("site/css"), Some("site"));
+        assert_eq!(rel_parent("site"), None);
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

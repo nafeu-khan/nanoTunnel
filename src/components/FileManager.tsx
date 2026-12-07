@@ -10,6 +10,9 @@ import { fileBackend } from "../fileBackend";
 import { promptText, showMessage } from "../promptText";
 import { useFileDrop } from "../useFileDrop";
 import { InfoTip } from "./InfoTip";
+import { CodeEditor, detectLang } from "./CodeEditor";
+import { api } from "../api";
+import { archiveInfo } from "../archive";
 
 const fmtSize = (b: number) => {
   const u = ["B", "K", "M", "G", "T"];
@@ -36,8 +39,8 @@ interface Transfer {
   total: number;
   error?: string;
   finished?: boolean;
-  /** What done/total count: bytes (transfers) or entries (deletes). */
-  unit?: "bytes" | "entries";
+  /** What done/total count: bytes (transfers) or entries (deletes); "busy": no progress (extract). */
+  unit?: "bytes" | "entries" | "busy";
 }
 
 function Editor({ serverId, path, onClose }: { serverId: string; path: string; onClose: () => void }) {
@@ -66,24 +69,18 @@ function Editor({ serverId, path, onClose }: { serverId: string; path: string; o
     setSaving(false);
   };
   const close = async () => (!dirty || (await ask("Discard unsaved changes?", { ok: "Discard" }))) && onClose();
+  const lang = detectLang(path);
   return (
     <div className="modal-backdrop">
       <div className="modal editor">
         <header>
           <code>{path}</code>
-          <span className="sub">{dirty ? "modified" : ""}</span>
+          <span className="sub">{[dirty && "modified", lang?.name].filter(Boolean).join(" · ")}</span>
         </header>
         {err && <div className="banner error">{err}</div>}
         {text === null && !err && <p className="sub">Loading…</p>}
         {text !== null && (
-          <textarea
-            spellCheck={false}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === "s") (e.preventDefault(), dirty && doSave());
-            }}
-          />
+          <CodeEditor key={path} value={text} lang={lang} onChange={setText} onSave={() => dirty && !saving && doSave()} />
         )}
         <div className="actions">
           <button onClick={close}>Close</button>
@@ -189,7 +186,7 @@ export function FileManager({ serverId }: { serverId: string }) {
     ch.onmessage = (p) => setTransfers((t) => t.map((x) => (x.id === id ? { ...x, ...p } : x)));
     const finish = (error?: string) =>
       setTransfers((t) => t.map((x) => (x.id === id ? { ...x, finished: true, error } : x)));
-    return { ch, finish };
+    return { ch, finish, id };
   };
 
   // ── selection ──
@@ -273,19 +270,36 @@ export function FileManager({ serverId }: { serverId: string }) {
     fb.download(e.path, local, ch).then(() => finish(), (x) => finish(errorText(x)));
   };
 
-  const upload = async () => {
-    const picked = await open({ multiple: true, title: "Upload to " + cwd });
+  const upload = async (directory = false) => {
+    const picked = await open({ multiple: true, directory, title: "Upload to " + cwd });
     uploadPaths(Array.isArray(picked) ? picked : picked ? [picked] : []);
   };
-  /** Same path for the Upload button and for files dropped onto the view. */
-  const uploadPaths = (files: string[]) => {
-    for (const local of files) {
-      const name = local.split(/[\\/]/).pop()!;
-      const { ch, finish } = track(`↑ ${name}`);
-      fb.upload(local, cwd, ch).then(
-        () => (finish(), load(cwd)),
-        (x) => finish(errorText(x)),
-      );
+  /** Same path for the Upload buttons and for files and folders dropped onto the view. */
+  const uploadPaths = async (locals: string[]) => {
+    if (!locals.length) return;
+    const dir = cwd;
+    if (isAndroid) {
+      // Picker URIs, files only: one upload each, as before.
+      for (const local of locals) {
+        const name = local.split(/[\\/]/).pop()!;
+        const { ch, finish } = track(`↑ ${name}`);
+        fb.upload(local, dir, ch).then(
+          () => (finish(), load(dir)),
+          (x) => finish(errorText(x)),
+        );
+      }
+      return;
+    }
+    const { ch, finish } = track(`↑ ${locals.length === 1 ? locals[0].split(/[\\/]/).pop() : count(locals.length)}`);
+    try {
+      const r = await fb.uploadMany(locals, dir, ch);
+      finish(r.failed ? `${r.failed} failed` : undefined);
+      await load(dir);
+      const skipped = r.skipped.length ? `Skipped ${count(r.skipped.length)} (links or special files): ${r.skipped.slice(0, 5).join(", ")}${r.skipped.length > 5 ? " …" : ""}` : "";
+      if (r.failed || skipped) setErr([failures("upload", r), skipped].filter(Boolean).join(" — "));
+    } catch (x) {
+      finish(errorText(x));
+      setErr(errorText(x));
     }
   };
 
@@ -355,6 +369,38 @@ export function FileManager({ serverId }: { serverId: string }) {
     }
   };
 
+  /** Extract on the server (one process, the server's own unzip/tar/7z/unrar). SSH only. */
+  const extractItem = async (e: RemoteEntry) => {
+    const info = archiveInfo(e.name);
+    if (!info) return;
+    const dest = await promptText(info.single ? `Decompress ${e.name} to` : `Extract ${e.name} into folder`, {
+      title: "Extract",
+      value: `${cwd === "/" ? "" : cwd}/${info.stem}`,
+      ok: "Extract",
+      validate: (v) => (v.trim().startsWith("/") ? null : "Enter a full path starting with /"),
+    });
+    const d = dest?.trim().replace(/(.)\/+$/, "$1");
+    if (!d) return;
+    const go = async (overwrite: boolean) => {
+      const { finish, id } = track(`Extract ${e.name}`, "busy");
+      try {
+        const r = await api.extract(serverId, e.path, d, overwrite);
+        if (r.status === "exists") {
+          setTransfers((t) => t.filter((x) => x.id !== id));
+          const what = info.single ? "This file will be replaced." : "Files with the same names inside it will be replaced.";
+          if (await ask(`${d} already exists. ${what}`, { title: "Extract", ok: "Replace" })) await go(true);
+          return;
+        }
+        finish();
+        await load(cwd);
+      } catch (x) {
+        finish(errorText(x));
+        setErr(errorText(x));
+      }
+    };
+    await go(false);
+  };
+
   const copyPaths = async (items: RemoteEntry[]) => {
     try {
       await copyText(items.map((e) => e.path).join("\n"));
@@ -373,7 +419,8 @@ export function FileManager({ serverId }: { serverId: string }) {
           <input className="path" value={pathInput} onChange={(e) => setPathInput(e.target.value)} spellCheck={false} />
         </form>
         <label className="toggle"><input type="checkbox" checked={showHidden} onChange={(e) => setShowHidden(e.target.checked)} /> hidden</label>
-        <button onClick={upload}><I n="upload" /> Upload</button>
+        <button onClick={() => upload()}><I n="upload" /> Upload</button>
+        {!isAndroid && <button onClick={() => upload(true)}><I n="upload" /> Upload folder</button>}
         <button onClick={async () => {
           const n = await promptText("Name of the new folder", { title: "New folder", ok: "Create", validate: (v) => (v.trim() ? null : "Enter a name") });
           if (n?.trim()) run(() => fb.mkdir(cwd, n.trim()));
@@ -439,6 +486,7 @@ export function FileManager({ serverId }: { serverId: string }) {
               ? !isAndroid && <button onClick={() => downloadItems([sel])}><I n="import" /> Download</button>
               : <button onClick={() => download(sel)}><I n="import" /> Download</button>}
             {sel.kind === "file" && <button onClick={() => setEditing(sel.path)}><I n="pencil" /> Edit</button>}
+            {sel.kind === "file" && fb.kind === "sftp" && archiveInfo(sel.name) && <button onClick={() => extractItem(sel)}><I n="fileArchive" /> Extract</button>}
             <button onClick={async () => {
               const n = await promptText(`Rename ${sel.name} to`, { title: "Rename", value: sel.name, ok: "Rename", validate: (v) => (v.trim() ? null : "Enter a name") });
               if (n?.trim() && n.trim() !== sel.name) run(() => fb.rename(sel.path, n.trim()));
@@ -476,7 +524,9 @@ export function FileManager({ serverId }: { serverId: string }) {
                 {t.error ??
                   (t.finished
                     ? "done"
-                    : t.unit === "entries"
+                    : t.unit === "busy"
+                      ? "working…"
+                      : t.unit === "entries"
                       ? t.total ? `${t.done} / ${t.total}` : "scanning…"
                       : `${fmtSize(t.done)} / ${fmtSize(t.total)}`)}
               </span>
