@@ -195,11 +195,13 @@ export function ServerHomeDialog({ server, focus, onClose, onApplied }: {
           <b>
             nanoTunnel shell
             <InfoTip label="About the nanoTunnel shell">
-              A ready-made prompt with git status, exit codes and times. Works with the server's bash or zsh.
+              A ready-made prompt with git status, exit codes and times. Works with the server's bash or zsh;
+              with zsh you also get grey suggestions from your history as you type (→ or End takes one) and
+              command colouring.
               Needs a Nerd Font for the icons; nanoTunnel's terminal already uses one.
             </InfoTip>
           </b>
-          <span className="sub">Styled prompt, git, icons</span>
+          <span className="sub">Styled prompt, git, suggestions</span>
         </label>
       </div>
       {cfg.style === "styled" && (

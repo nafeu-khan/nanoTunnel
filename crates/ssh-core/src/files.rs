@@ -2,9 +2,11 @@
 //! Transfers stream in chunks (constant memory) and report progress.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{Error, Result, SshSession};
@@ -61,9 +63,77 @@ const CHUNK: usize = 256 * 1024;
 /// Files larger than this are not opened in the built-in editor.
 pub const MAX_EDIT_BYTES: u64 = 2 * 1024 * 1024;
 
+/// `ls -l` style: `rwxr-xr-x`, with setuid/setgid/sticky as `s`/`S`/`t`/`T` in the x places.
 pub fn mode_string(perm: u32) -> String {
     let bits = [(0o400, 'r'), (0o200, 'w'), (0o100, 'x'), (0o040, 'r'), (0o020, 'w'), (0o010, 'x'), (0o004, 'r'), (0o002, 'w'), (0o001, 'x')];
-    bits.iter().map(|(b, c)| if perm & b != 0 { *c } else { '-' }).collect()
+    let mut s: Vec<char> = bits.iter().map(|(b, c)| if perm & b != 0 { *c } else { '-' }).collect();
+    for (i, special, set) in [(2, 0o4000, 's'), (5, 0o2000, 's'), (8, 0o1000, 't')] {
+        if perm & special != 0 {
+            s[i] = if s[i] == 'x' { set } else { set.to_ascii_uppercase() };
+        }
+    }
+    s.into_iter().collect()
+}
+
+/// Stops a running transfer: checked between chunks and between files. Clones share
+/// the flag. A cancelled transfer removes the file it was writing and returns
+/// [`Error::Cancelled`]; files finished before that stay. Bulk transfers also count
+/// their files here (finished / total) for the progress display.
+#[derive(Debug, Clone, Default)]
+pub struct Cancel(Arc<(AtomicBool, AtomicU64, AtomicU64)>);
+
+impl Cancel {
+    pub fn cancel(&self) {
+        self.0 .0.store(true, Ordering::Relaxed);
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.0 .0.load(Ordering::Relaxed)
+    }
+    /// Files handled so far (done, failed or skipped) and files planned; (0, 0) for single files.
+    pub fn files(&self) -> (u64, u64) {
+        (self.0 .1.load(Ordering::Relaxed), self.0 .2.load(Ordering::Relaxed))
+    }
+    pub(crate) fn set_files_total(&self, n: usize) {
+        self.0 .2.store(n as u64, Ordering::Relaxed);
+    }
+    pub(crate) fn file_done(&self) {
+        self.0 .1.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn check(&self) -> Result<()> {
+        if self.is_cancelled() { Err(Error::Cancelled) } else { Ok(()) }
+    }
+}
+
+/// What a permission change applies to. `This`: only the chosen item. The others
+/// also walk into a folder (links are never followed) and change everything /
+/// only files / only folders, the chosen item included when it matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ChmodScope {
+    #[default]
+    This,
+    All,
+    Files,
+    Dirs,
+}
+
+impl ChmodScope {
+    pub fn applies(self, is_dir: bool) -> bool {
+        match self {
+            ChmodScope::This | ChmodScope::All => true,
+            ChmodScope::Files => !is_dir,
+            ChmodScope::Dirs => is_dir,
+        }
+    }
+}
+
+/// `"644"` / `"0755"` / `"1777"` → mode bits. 3 or 4 octal digits, at most 0o7777.
+pub fn parse_mode(mode: &str) -> Result<u32> {
+    let m = mode.trim();
+    if !(3..=4).contains(&m.len()) || !m.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+        return Err(Error::Refused(format!("invalid mode {mode:?}: use octal digits like 644 or 0755")));
+    }
+    Ok(u32::from_str_radix(m, 8).unwrap_or(0))
 }
 
 pub fn join(dir: &str, name: &str) -> String {
@@ -278,7 +348,19 @@ impl SshSession {
     }
 
     /// Streams a remote file to a local path. `progress(done, total)`.
-    pub async fn download(&self, remote: &str, local: &Path, mut progress: impl FnMut(u64, u64) + Send) -> Result<u64> {
+    pub async fn download(&self, remote: &str, local: &Path, progress: impl FnMut(u64, u64) + Send) -> Result<u64> {
+        self.download_with_cancel(remote, local, &Cancel::default(), progress).await
+    }
+
+    /// [`download`](Self::download) that stops when `cancel` is set (the part file is removed).
+    pub async fn download_with_cancel(
+        &self,
+        remote: &str,
+        local: &Path,
+        cancel: &Cancel,
+        mut progress: impl FnMut(u64, u64) + Send,
+    ) -> Result<u64> {
+        cancel.check()?;
         let sftp = self.sftp().await?;
         // Regular files only: a link to /dev/zero would fill the local disk, a FIFO would hang.
         let md = sftp.metadata(remote).await?;
@@ -302,6 +384,7 @@ impl SshSession {
             let mut buf = vec![0u8; CHUNK];
             let mut done = 0u64;
             loop {
+                cancel.check()?;
                 let n = src.read(&mut buf).await?;
                 if n == 0 {
                     break;
@@ -323,7 +406,20 @@ impl SshSession {
     }
 
     /// Streams a local file into `remote_dir`. Refuses to overwrite.
-    pub async fn upload(&self, local: &Path, remote_dir: &str, mut progress: impl FnMut(u64, u64) + Send) -> Result<String> {
+    pub async fn upload(&self, local: &Path, remote_dir: &str, progress: impl FnMut(u64, u64) + Send) -> Result<String> {
+        self.upload_with_cancel(local, remote_dir, &Cancel::default(), progress).await
+    }
+
+    /// [`upload`](Self::upload) that stops when `cancel` is set. A file left half-written
+    /// (cancelled or failed) is removed: it was created by this upload.
+    pub async fn upload_with_cancel(
+        &self,
+        local: &Path,
+        remote_dir: &str,
+        cancel: &Cancel,
+        mut progress: impl FnMut(u64, u64) + Send,
+    ) -> Result<String> {
+        cancel.check()?;
         let name = local.file_name().and_then(|n| n.to_str()).ok_or_else(|| Error::InvalidName(local.display().to_string()))?;
         check_name(name)?;
         let remote = join(remote_dir, name);
@@ -338,19 +434,93 @@ impl SshSession {
         let mut dst = sftp
             .open_with_flags(remote.as_str(), OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE)
             .await?;
-        let mut buf = vec![0u8; CHUNK];
-        let mut done = 0u64;
-        loop {
-            let n = src.read(&mut buf).await?;
-            if n == 0 {
-                break;
+        let copy = async {
+            let mut buf = vec![0u8; CHUNK];
+            let mut done = 0u64;
+            loop {
+                cancel.check()?;
+                let n = src.read(&mut buf).await?;
+                if n == 0 {
+                    break;
+                }
+                dst.write_all(&buf[..n]).await?;
+                done += n as u64;
+                progress(done, total);
             }
-            dst.write_all(&buf[..n]).await?;
-            done += n as u64;
-            progress(done, total);
+            dst.shutdown().await?;
+            Ok::<_, Error>(())
         }
-        dst.shutdown().await?;
+        .await;
+        if let Err(e) = copy {
+            dst.shutdown().await.ok();
+            drop(dst);
+            sftp.remove_file(remote.as_str()).await.ok();
+            return Err(e);
+        }
         Ok(remote)
+    }
+
+    /// Sets the permission bits of `path` (SFTP setstat, no exec on the server). With a
+    /// recursive `scope` a folder is walked without following links (links are skipped).
+    /// `progress(done, total)` counts items; total is 0 while the tree is read.
+    pub async fn chmod(&self, path: &str, mode: &str, scope: ChmodScope, mut progress: impl FnMut(u64, u64) + Send) -> Result<BulkReport> {
+        let bits = parse_mode(mode)?;
+        let sftp = self.sftp().await?;
+        let mut report = BulkReport::default();
+        // lstat: a link itself is never changed through, and never walked.
+        let top = sftp.symlink_metadata(path).await?;
+        if top.file_type().is_symlink() {
+            return Err(Error::Refused(format!("{path} is a link: change the permissions of its target instead")));
+        }
+        progress(0, 0);
+        let mut targets: Vec<String> = Vec::new();
+        if scope.applies(top.is_dir()) {
+            targets.push(path.to_string());
+        }
+        if scope != ChmodScope::This && top.is_dir() {
+            let mut dirs = vec![path.trim_end_matches('/').to_string()];
+            if dirs[0].is_empty() {
+                dirs[0] = "/".into();
+            }
+            let mut i = 0;
+            while i < dirs.len() {
+                let dir = dirs[i].clone();
+                i += 1;
+                match sftp.read_dir(dir.as_str()).await {
+                    Ok(rd) => {
+                        for e in rd {
+                            let name = e.file_name().to_string();
+                            if check_name(&name).is_err() {
+                                continue;
+                            }
+                            let p = join(&dir, &name);
+                            let ft = e.file_type();
+                            if ft.is_dir() {
+                                if scope.applies(true) {
+                                    targets.push(p.clone());
+                                }
+                                dirs.push(p);
+                            } else if ft.is_file() && scope.applies(false) {
+                                targets.push(p);
+                            }
+                        }
+                    }
+                    Err(err) => report.fail(&dir, Error::from(err)),
+                }
+            }
+        }
+        let total = targets.len() as u64;
+        progress(0, total);
+        for t in targets {
+            let mut attrs = FileAttributes::empty();
+            attrs.permissions = Some(bits);
+            match sftp.set_metadata(t.as_str(), attrs).await {
+                Ok(()) => report.done += 1,
+                Err(e) => report.fail(&t, Error::from(e)),
+            }
+            progress(report.done + report.failed, total);
+        }
+        Ok(report)
     }
 }
 
@@ -808,10 +978,17 @@ impl SshSession {
     /// an error for that item. Inside folders, links to files are downloaded
     /// (their content), links to folders and special files are skipped.
     /// `progress(done_bytes, total_bytes)`.
-    pub async fn download_many(
+    pub async fn download_many(&self, paths: &[String], local_dir: &Path, progress: impl FnMut(u64, u64) + Send) -> Result<BulkReport> {
+        self.download_many_with_cancel(paths, local_dir, &Cancel::default(), progress).await
+    }
+
+    /// [`download_many`](Self::download_many) that stops between chunks and files when
+    /// `cancel` is set ([`Error::Cancelled`]; files already downloaded stay).
+    pub async fn download_many_with_cancel(
         &self,
         paths: &[String],
         local_dir: &Path,
+        cancel: &Cancel,
         mut progress: impl FnMut(u64, u64) + Send,
     ) -> Result<BulkReport> {
         let sftp = self.sftp().await?;
@@ -872,21 +1049,25 @@ impl SshSession {
         }
         let total: u64 = jobs.iter().map(|j| j.2).sum();
         let mut base = 0u64;
+        cancel.set_files_total(jobs.len());
         progress(0, total);
         for (remote, local, size) in jobs {
             if local.parent().is_some_and(|p| !p.exists()) {
                 continue; // its folder could not be created (already reported)
             }
-            let res = self.download(&remote, &local, |d, _| progress(base + d.min(size), total.max(base + d))).await;
+            cancel.check()?;
+            let res = self.download_with_cancel(&remote, &local, cancel, |d, _| progress(base + d.min(size), total.max(base + d))).await;
             match res {
                 Ok(n) => {
                     report.done += 1;
                     report.bytes += n;
                 }
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
                 Err(Error::NotRegular(_)) => report.skipped.push(remote),
                 Err(e) => report.fail(&remote, e),
             }
             base += size;
+            cancel.file_done();
             progress(base.min(total), total);
         }
         Ok(report)
@@ -897,18 +1078,28 @@ impl SshSession {
     /// same name is merged into); files never overwrite: an existing remote name
     /// is an error for that file. Links and special files inside folders are
     /// skipped. `progress(done_bytes, total_bytes)`; total is 0 while scanning.
-    pub async fn upload_many(
+    pub async fn upload_many(&self, locals: &[std::path::PathBuf], remote_dir: &str, progress: impl FnMut(u64, u64) + Send) -> Result<BulkReport> {
+        self.upload_many_with_cancel(locals, remote_dir, &Cancel::default(), progress).await
+    }
+
+    /// [`upload_many`](Self::upload_many) that stops between chunks and files when
+    /// `cancel` is set ([`Error::Cancelled`]; files already uploaded stay, the one
+    /// being written is removed).
+    pub async fn upload_many_with_cancel(
         &self,
         locals: &[std::path::PathBuf],
         remote_dir: &str,
+        cancel: &Cancel,
         mut progress: impl FnMut(u64, u64) + Send,
     ) -> Result<BulkReport> {
         let sftp = self.sftp().await?;
         progress(0, 0);
         let (UploadPlan { dirs, files }, mut report) = scan_upload(locals, check_name).await?;
+        cancel.check()?;
         // Folders that exist remotely as real folders (made now or already there).
         let mut ok_dirs: std::collections::HashSet<&str> = std::collections::HashSet::new();
         for rel in &dirs {
+            cancel.check()?;
             if rel_parent(rel).is_some_and(|p| !ok_dirs.contains(p)) {
                 continue; // its parent failed (already reported)
             }
@@ -929,21 +1120,26 @@ impl SshSession {
         }
         let total: u64 = files.iter().map(|f| f.2).sum();
         let mut base = 0u64;
+        cancel.set_files_total(files.len());
         progress(0, total);
         for (local, rel, size) in files {
             if !rel.is_empty() && !ok_dirs.contains(rel.as_str()) {
                 base += size;
+                cancel.file_done();
                 continue;
             }
             let dir = if rel.is_empty() { remote_dir.to_string() } else { join(remote_dir, &rel) };
-            match self.upload(&local, &dir, |d, _| progress(base + d.min(size), total)).await {
+            cancel.check()?;
+            match self.upload_with_cancel(&local, &dir, cancel, |d, _| progress(base + d.min(size), total)).await {
                 Ok(_) => {
                     report.done += 1;
                     report.bytes += size;
                 }
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
                 Err(e) => report.fail(&local.display().to_string(), e),
             }
             base += size;
+            cancel.file_done();
             progress(base.min(total), total);
         }
         Ok(report)
@@ -977,6 +1173,13 @@ mod tests {
     fn modes_and_paths() {
         assert_eq!(mode_string(0o755), "rwxr-xr-x");
         assert_eq!(mode_string(0o640), "rw-r-----");
+        assert_eq!(mode_string(0o1777), "rwxrwxrwt");
+        assert_eq!(mode_string(0o4644), "rwSr--r--");
+        assert_eq!(mode_string(0o2755), "rwxr-sr-x");
+        assert_eq!(parse_mode("0755").unwrap(), 0o755);
+        assert_eq!(parse_mode("1777").unwrap(), 0o1777);
+        assert!(parse_mode("78").is_err() && parse_mode("9644").is_err() && parse_mode("12345").is_err());
+        assert!(ChmodScope::Files.applies(false) && !ChmodScope::Files.applies(true) && ChmodScope::Dirs.applies(true));
         assert_eq!(join("/", "etc"), "/etc");
         assert_eq!(join("/etc", "hosts"), "/etc/hosts");
         assert!(check_name("..").is_err());

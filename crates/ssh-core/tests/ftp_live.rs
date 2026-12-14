@@ -203,3 +203,49 @@ async fn implicit_ftps() {
     let s = connect_tls(&h, 2990, Security::Implicit, Arc::new(CertTrust::new(None))).await;
     exercise(&s, "implicit").await;
 }
+
+/// SITE CHMOD into a folder, and transfers stopped with a cancel flag: no part file
+/// stays, and the control connection still works afterwards (ABOR).
+#[tokio::test(flavor = "multi_thread")]
+async fn plain_ftp_chmod_and_cancel() {
+    use ssh_core::files::{Cancel, ChmodScope};
+    let Some(h) = host() else { return eprintln!("NT_TEST_FTP not set: skipped") };
+    let s = FtpSession::connect(cfg(&h, 2121, Security::Plain), Arc::new(CertTrust::new(None))).await.expect("connect");
+    let local = tmpdir("cancel");
+    let home = s.list_dir("").await.unwrap().path;
+    let base = s.mkdir(&home, &format!("c-{}", std::process::id())).await.unwrap();
+    let sub = s.mkdir(&base, "sub").await.unwrap();
+    std::fs::write(local.join("a.txt"), "a").unwrap();
+    s.upload(&local.join("a.txt"), &sub, |_, _| {}).await.unwrap();
+
+    let mode_of = |l: &ssh_core::files::Listing, n: &str| l.entries.iter().find(|e| e.name == n).map(|e| e.mode.clone()).unwrap();
+    let r = s.chmod_many(&base, "750", ChmodScope::Dirs, |_, _| {}).await.expect("chmod dirs");
+    assert_eq!((r.done, r.failed), (2, 0), "{r:?}");
+    let r = s.chmod_many(&base, "600", ChmodScope::Files, |_, _| {}).await.expect("chmod files");
+    assert_eq!((r.done, r.failed), (1, 0), "{r:?}");
+    assert_eq!(mode_of(&s.list_dir(&base).await.unwrap(), "sub"), "rwxr-x---");
+    assert_eq!(mode_of(&s.list_dir(&sub).await.unwrap(), "a.txt"), "rw-------");
+
+    // Upload stopped after the first chunk: neither the file nor its part file stays.
+    let big = local.join("big.bin");
+    std::fs::write(&big, vec![3u8; 3 << 20]).unwrap();
+    let c = Cancel::default();
+    let r = s.upload_with_cancel(&big, &base, &c, |d, _| if d > 0 { c.cancel() }).await;
+    assert!(matches!(r, Err(Error::Cancelled)), "{r:?}");
+    let names: Vec<String> = s.list_dir(&base).await.expect("connection still usable").entries.into_iter().map(|e| e.name).collect();
+    assert_eq!(names, ["sub"], "no partial upload left");
+
+    // Download stopped after the first chunk.
+    s.upload(&big, &base, |_, _| {}).await.unwrap();
+    let c = Cancel::default();
+    let dst = local.join("back.bin");
+    let r = s.download_with_cancel(&format!("{base}/big.bin"), &dst, &c, |d, _| if d > 0 { c.cancel() }).await;
+    assert!(matches!(r, Err(Error::Cancelled)), "{r:?}");
+    assert!(!dst.exists() && !local.join("back.bin.nanotunnel-part").exists());
+    assert_eq!(s.download(&format!("{base}/big.bin"), &dst, |_, _| {}).await.expect("works after a cancel"), 3 << 20);
+
+    let r = s.remove_many(std::slice::from_ref(&base), |_, _| {}).await.unwrap();
+    assert_eq!(r.failed, 0, "{:?}", r.errors);
+    s.disconnect().await;
+    let _ = std::fs::remove_dir_all(&local);
+}

@@ -31,6 +31,15 @@ if [ "${NT_INCLUDE_USER_RC:-1}" = 1 ]; then
   unset _nt_rc _nt_p
 fi
 
+# Tab completion for commands' options and arguments: /etc/profile usually
+# loads bash-completion already; if it did not (and the server has it), load it.
+if [ -z "${BASH_COMPLETION_VERSINFO:-}" ] && ! shopt -oq posix; then
+  for _nt_p in /usr/share/bash-completion/bash_completion /etc/bash_completion; do
+    if [ -r "$_nt_p" ]; then . "$_nt_p"; break; fi
+  done
+  unset _nt_p
+fi
+
 # Prompt: oh-my-posh with the theme picked in nanoTunnel.
 if [ -x "$NT_HOME/bin/oh-my-posh" ] && [ -r "$NT_HOME/themes/$NT_THEME.omp.json" ]; then
   if [ -n "${PROMPT_COMMAND:-}" ]; then

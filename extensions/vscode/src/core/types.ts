@@ -90,6 +90,8 @@ export interface ConnectionManager {
   /** Existing live connection or undefined. */
   get(serverId: string): Connection | undefined;
   disconnect(serverId: string): Promise<void>;
+  /** Optional: one throwaway login with `override` applied to the profile (live connection untouched). */
+  probe?(serverId: string, override: Partial<ServerProfile>): Promise<void>;
   readonly onDidChangeState: vscode.Event<{ serverId: string; state: ConnState; error?: string }>;
 }
 

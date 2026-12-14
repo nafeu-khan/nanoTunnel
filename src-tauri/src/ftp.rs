@@ -5,14 +5,14 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use ssh_core::files::{BulkReport, Listing, TextFile};
+use ssh_core::files::{BulkReport, ChmodScope, Listing, TextFile};
 use ssh_core::ftp::{CertTrust, FtpConfig, FtpSession};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 
+use crate::files::{throttled, throttled_ctl, CancelToken, Progress};
 use crate::CmdResult;
 
 #[derive(Default)]
@@ -109,9 +109,17 @@ pub async fn ftp_remove(state: State<'_, FtpState>, server_id: String, path: Str
     session(&state, &server_id)?.remove(&path).await.map_err(e)
 }
 
+/// SITE CHMOD; `scope` missing = only `path`, else recursive (see ChmodScope).
 #[tauri::command]
-pub async fn ftp_chmod(state: State<'_, FtpState>, server_id: String, path: String, mode: String) -> CmdResult<()> {
-    session(&state, &server_id)?.chmod(&path, &mode).await.map_err(e)
+pub async fn ftp_chmod(
+    state: State<'_, FtpState>,
+    server_id: String,
+    path: String,
+    mode: String,
+    scope: Option<ChmodScope>,
+    on_progress: Channel<Progress>,
+) -> CmdResult<BulkReport> {
+    session(&state, &server_id)?.chmod_many(&path, &mode, scope.unwrap_or_default(), throttled(on_progress)).await.map_err(e)
 }
 
 #[tauri::command]
@@ -124,31 +132,30 @@ pub async fn ftp_write_text(state: State<'_, FtpState>, server_id: String, path:
     session(&state, &server_id)?.save_text(&path, &content).await.map_err(e)
 }
 
-#[derive(Clone, Serialize)]
-pub struct Progress {
-    done: u64,
-    total: u64,
-}
-
-/// ~10 progress messages a second at most.
-fn throttled(ch: Channel<Progress>) -> impl FnMut(u64, u64) + Send {
-    let mut last = Instant::now() - Duration::from_secs(1);
-    move |done, total| {
-        if done >= total || last.elapsed() >= Duration::from_millis(100) {
-            last = Instant::now();
-            let _ = ch.send(Progress { done, total });
-        }
-    }
+#[tauri::command]
+pub async fn ftp_download(
+    state: State<'_, FtpState>,
+    server_id: String,
+    remote: String,
+    local: PathBuf,
+    on_progress: Channel<Progress>,
+    transfer_id: Option<u64>,
+) -> CmdResult<u64> {
+    let t = CancelToken::new(transfer_id);
+    session(&state, &server_id)?.download_with_cancel(&remote, &local, t.get(), throttled_ctl(on_progress, t.get().clone())).await.map_err(e)
 }
 
 #[tauri::command]
-pub async fn ftp_download(state: State<'_, FtpState>, server_id: String, remote: String, local: PathBuf, on_progress: Channel<Progress>) -> CmdResult<u64> {
-    session(&state, &server_id)?.download(&remote, &local, throttled(on_progress)).await.map_err(e)
-}
-
-#[tauri::command]
-pub async fn ftp_upload(state: State<'_, FtpState>, server_id: String, local: PathBuf, remote_dir: String, on_progress: Channel<Progress>) -> CmdResult<String> {
-    session(&state, &server_id)?.upload(&local, &remote_dir, throttled(on_progress)).await.map_err(e)
+pub async fn ftp_upload(
+    state: State<'_, FtpState>,
+    server_id: String,
+    local: PathBuf,
+    remote_dir: String,
+    on_progress: Channel<Progress>,
+    transfer_id: Option<u64>,
+) -> CmdResult<String> {
+    let t = CancelToken::new(transfer_id);
+    session(&state, &server_id)?.upload_with_cancel(&local, &remote_dir, t.get(), throttled_ctl(on_progress, t.get().clone())).await.map_err(e)
 }
 
 #[tauri::command]
@@ -168,8 +175,10 @@ pub async fn ftp_download_many(
     paths: Vec<String>,
     local_dir: PathBuf,
     on_progress: Channel<Progress>,
+    transfer_id: Option<u64>,
 ) -> CmdResult<BulkReport> {
-    session(&state, &server_id)?.download_many(&paths, &local_dir, throttled(on_progress)).await.map_err(e)
+    let t = CancelToken::new(transfer_id);
+    session(&state, &server_id)?.download_many_with_cancel(&paths, &local_dir, t.get(), throttled_ctl(on_progress, t.get().clone())).await.map_err(e)
 }
 
 #[tauri::command]
@@ -179,6 +188,8 @@ pub async fn ftp_upload_many(
     locals: Vec<PathBuf>,
     remote_dir: String,
     on_progress: Channel<Progress>,
+    transfer_id: Option<u64>,
 ) -> CmdResult<BulkReport> {
-    session(&state, &server_id)?.upload_many(&locals, &remote_dir, throttled(on_progress)).await.map_err(e)
+    let t = CancelToken::new(transfer_id);
+    session(&state, &server_id)?.upload_many_with_cancel(&locals, &remote_dir, t.get(), throttled_ctl(on_progress, t.get().clone())).await.map_err(e)
 }

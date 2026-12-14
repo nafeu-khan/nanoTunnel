@@ -86,6 +86,22 @@ async fn styled_session(t: &mut Terminal, what: &str) -> R<String> {
         let out = format!("{out}{}", read_until(t, "\n", 3).await);
         check(out.contains("gst='git status'"), &format!("{what}: oh-my-zsh git plugin loaded"))?;
         check(out.contains("OMZ=/") && out.contains("/.nanotunnel/oh-my-zsh CACHE=/") && out.contains("/.nanotunnel/cache/oh-my-zsh"), &format!("{what}: our oh-my-zsh + cache"))?;
+        t.input.write(b"print -r -- \"AS=$+functions[_zsh_autosuggest_start] HL=$+functions[_zsh_highlight] CI=$+functions[compdef]\"\r").await?;
+        let out = read_until(t, "CI=1\r", 10).await;
+        check(out.contains("AS=1 HL=1 CI=1"), &format!("{what}: completion, autosuggestions and syntax highlighting loaded"))?;
+        // Typing a command from history shows the rest in grey (autosuggestions) and
+        // colours the command (syntax highlighting); → takes the suggestion.
+        t.input.write(b"echo nt-suggest-probe\r").await?;
+        read_until(t, "nt-suggest-probe\r\n", 10).await;
+        read_until(t, "", 2).await;
+        t.input.write(b"echo nt-sugg").await?;
+        let out = read_until(t, "est-probe", 10).await;
+        check(out.contains("\x1b[90mest-probe") || out.contains("\x1b[38;5;8mest-probe"), &format!("{what}: grey history suggestion"))?;
+        check(out.contains("\x1b[32me"), &format!("{what}: command coloured"))?;
+        t.input.write(b"\x1b[C\r").await?;
+        let out = read_until(t, "nt-suggest-probe\r\n", 10).await;
+        check(out.matches("nt-suggest-probe").count() >= 1, &format!("{what}: right arrow accepts the suggestion"))?;
+        read_until(t, "", 2).await;
     }
     Ok(line)
 }

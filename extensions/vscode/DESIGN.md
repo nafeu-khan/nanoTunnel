@@ -70,3 +70,10 @@ test/                         unit tests (vitest or node:test) + integration aga
   copy of the (redacted) log lines, and `hooks.serversTree` (the Servers tree provider).
 - In normal runs `activate()` returns `undefined`, no prompt is replaced and nothing is published.
   Never set `NANOTUNNEL_E2E` outside the e2e runner.
+- `NT_E2E_SUITE=remote-ssh npm run test:e2e` runs `test-e2e/suite/remoteSsh.e2e.ts` instead: the runner installs
+  Microsoft's Remote-SSH into the throwaway extensions dir (no `--disable-extensions`), and the suite does a real
+  hand-off to a throwaway sshd on `127.0.0.1:$NT_E2E_RSSH_PORT` (default 2224, dev/dev, e.g.
+  `docker run -d --name nanotunnel-sshd-rssh -p 127.0.0.1:2224:22 nanotunnel-dev-sshd`). It pins the host key,
+  authorizes a vault-only ed25519 key, opens the folder in Remote-SSH and waits until VS Code's server launched its
+  extension host on the server, then checks that the login was signed by the nanoTunnel agent. Needs network
+  (Remote-SSH and the server are downloaded). The runner also starts in the new remote window; it idles there.

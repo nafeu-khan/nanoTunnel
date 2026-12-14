@@ -71,7 +71,7 @@ export function ServerForm({ initial, onSave, onClose }: {
       host: proto === "serial" ? "" : s.host,
       keyPath: ssh && method === "key" ? s.keyPath : null,
       useAgent: ssh && method === "agent",
-      jumpVia: ssh ? s.jumpVia : null,
+      jumpVia: ssh || proto === "rdp" ? s.jumpVia : null,
     });
   };
   return (
@@ -90,7 +90,20 @@ export function ServerForm({ initial, onSave, onClose }: {
         </div>
         )}
         {proto === "telnet" && <label>User <span className="hint">(optional, for auto-login)</span><input value={s.user} onChange={field("user")} /></label>}
-        {proto !== "telnet" && proto !== "serial" && <label>User<input required value={s.user} onChange={field("user")} /></label>}
+        {proto === "rdp" && <label><span>User <span className="hint">(optional)</span></span><input value={s.user} onChange={field("user")} placeholder={"DOMAIN\\user or user"} /></label>}
+        {proto !== "telnet" && proto !== "serial" && proto !== "rdp" && <label>User<input required value={s.user} onChange={field("user")} /></label>}
+        {proto === "rdp" && (
+          <label><span>Connect through <span className="hint">(SSH server, recommended)</span>
+            <InfoTip label="About RDP over SSH">
+              Opens in your computer's Remote Desktop app. Through an SSH server, RDP travels inside the SSH connection,
+              so port 3389 can stay closed to the network; the host is then as seen from that server (e.g. 127.0.0.1 or 10.0.0.5).
+            </InfoTip></span>
+            <select value={s.jumpVia ?? ""} onChange={(e) => setS({ ...s, jumpVia: e.target.value || null })}>
+              <option value="">Direct connection</option>
+              {jumpChoices.map((j) => <option key={j.id} value={j.id}>{j.name} ({j.user}@{j.host})</option>)}
+            </select>
+          </label>
+        )}
         {proto === "telnet" && <TelnetFields s={s} pw={pw} setPw={setPw} />}
         {proto === "serial" && <SerialFields s={s} setS={setS} />}
         {(proto === "ftp" || proto === "ftps") && <FtpFields s={s} setS={setS} />}

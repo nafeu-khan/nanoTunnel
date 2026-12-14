@@ -23,7 +23,7 @@ export interface ServerProfile {
   ftp?: { passive: boolean; implicitTls?: boolean };
 }
 
-export type Protocol = "ssh" | "telnet" | "serial" | "ftp" | "ftps";
+export type Protocol = "ssh" | "telnet" | "serial" | "ftp" | "ftps" | "rdp";
 export interface SerialConfig {
   path: string;
   baud: number;
@@ -125,6 +125,8 @@ export interface Progress {
   done: number;
   total: number;
 }
+/** What a permission change covers: only the item, or recursively everything / files / folders. */
+export type ChmodScope = "this" | "all" | "files" | "dirs";
 /** Result of a bulk delete / move / download (Files view multi-select). */
 export interface BulkReport {
   /** Entries deleted / files downloaded / items moved. */
@@ -199,6 +201,16 @@ export const api = {
   loadServers: () => invoke<ServerProfile[]>("servers_load"),
   saveServers: (servers: ServerProfile[]) => invoke<void>("servers_save", { servers }),
 
+  /** Server-list sync with the VS Code extension (docs/SYNC.md). */
+  syncStatus: () => invoke<{ linked: boolean; fileExists: boolean }>("sync_status"),
+  /** Creates the sync file; returns the new code, formatted `ABCD-EFGH-…`. */
+  syncLinkNew: () => invoke<string>("sync_link_new"),
+  syncLinkExisting: (code: string) => invoke<void>("sync_link_existing", { code }),
+  syncUnlink: () => invoke<void>("sync_unlink"),
+  syncShowCode: () => invoke<string>("sync_show_code"),
+  /** One sync round; a quiet no-op when not linked. `servers` is set when the local list changed. */
+  syncNow: () => invoke<{ linked: boolean; changed: boolean; servers?: ServerProfile[]; error?: string }>("sync_now"),
+
   connect: (s: ServerProfile, auth: Auth) =>
     invoke<string>("ssh_connect", {
       serverId: s.id,
@@ -240,28 +252,41 @@ export const api = {
   readText: (serverId: string, path: string) => invoke<{ content: string; realPath: string }>("files_read_text", { serverId, path }),
   writeText: (serverId: string, path: string, content: string, realPath?: string) =>
     invoke<void>("files_write_text", { serverId, path, content, realPath: realPath ?? null }),
-  download: (serverId: string, remote: string, local: string, onProgress: Channel<Progress>) =>
-    invoke<number>("files_download", { serverId, remote, local, onProgress }),
-  upload: (serverId: string, local: string, remoteDir: string, onProgress: Channel<Progress>) =>
-    invoke<string>("files_upload", { serverId, local, remoteDir, onProgress }),
+  /** `transferId`: lets `cancelTransfer(id)` stop it (the partial file is removed). */
+  download: (serverId: string, remote: string, local: string, onProgress: Channel<Progress>, transferId?: number) =>
+    invoke<number>("files_download", { serverId, remote, local, onProgress, transferId: transferId ?? null }),
+  upload: (serverId: string, local: string, remoteDir: string, onProgress: Channel<Progress>, transferId?: number) =>
+    invoke<string>("files_upload", { serverId, local, remoteDir, onProgress, transferId: transferId ?? null }),
+  /** Stops a transfer started with that `transferId` (SFTP or FTP); it then fails with "cancelled". */
+  cancelTransfer: (transferId: number) => invoke<void>("files_cancel", { transferId }),
+  /** SFTP setstat (no exec). `mode` octal like "644"; scope "this" or recursive "all" / "files" / "dirs". */
+  chmod: (serverId: string, path: string, mode: string, scope: ChmodScope, onProgress: Channel<Progress>) =>
+    invoke<BulkReport>("files_chmod", { serverId, path, mode, scope, onProgress }),
   /** Recursive: folders with everything inside; links are removed, never followed. Progress counts entries. */
   removeMany: (serverId: string, paths: string[], onProgress: Channel<Progress>) =>
     invoke<BulkReport>("files_remove_many", { serverId, paths, onProgress }),
   moveMany: (serverId: string, paths: string[], destDir: string) => invoke<BulkReport>("files_move_many", { serverId, paths, destDir }),
   /** Into the local folder `localDir`, folders recursively; never overwrites. Progress in bytes. */
-  downloadMany: (serverId: string, paths: string[], localDir: string, onProgress: Channel<Progress>) =>
-    invoke<BulkReport>("files_download_many", { serverId, paths, localDir, onProgress }),
+  downloadMany: (serverId: string, paths: string[], localDir: string, onProgress: Channel<Progress>, transferId?: number) =>
+    invoke<BulkReport>("files_download_many", { serverId, paths, localDir, onProgress, transferId: transferId ?? null }),
   /** Extract an archive on the server into folder `dest` (single .gz/.bz2/.xz/.zst: to file `dest`).
    *  "exists" when `dest` is already there and `overwrite` is false. SSH only. */
   extract: (serverId: string, archive: string, dest: string, overwrite: boolean) =>
     invoke<{ status: "done" | "exists"; dest: string }>("files_extract", { serverId, archive, dest, overwrite }),
   /** Local files and folders (recursively) into `remoteDir`; never overwrites files, merges into an
    *  existing folder. Links inside folders are skipped. Progress in bytes, total 0 while scanning. */
-  uploadMany: (serverId: string, locals: string[], remoteDir: string, onProgress: Channel<Progress>) =>
-    invoke<BulkReport>("files_upload_many", { serverId, locals, remoteDir, onProgress }),
+  uploadMany: (serverId: string, locals: string[], remoteDir: string, onProgress: Channel<Progress>, transferId?: number) =>
+    invoke<BulkReport>("files_upload_many", { serverId, locals, remoteDir, onProgress, transferId: transferId ?? null }),
 
   startTunnel: (serverId: string, spec: TunnelSpec) => invoke<TunnelEntry>("tunnel_start", { serverId, spec }),
   stopTunnel: (id: number) => invoke<void>("tunnel_stop", { id }),
+  /** The system RDP client nanoTunnel would start (none found: `name` null, `hint` says what to install). */
+  rdpClient: () => invoke<{ name: string | null; needsPassword: boolean; hint: string }>("rdp_client"),
+  /** Remote Desktop in the system client, through the connected SSH server `via` if given (tunnel). */
+  rdpOpen: (s: { id: string; name: string; host: string; port: number; user: string; jumpVia?: string | null }, password: string | null) =>
+    invoke<{ address: string; client: string | null; tunnelId: number | null }>("rdp_open", {
+      profileId: s.id, name: s.name, host: s.host, port: s.port, user: s.user, via: s.jumpVia ?? null, password,
+    }),
   /** Simple browser: tunnel to `target` (e.g. "3000", "localhost:8080/admin") from the server and open a
    *  window on it (desktop). `window` false on Android: open `url` in the system browser. Closing stops the tunnel. */
   browserOpen: (serverId: string, serverName: string, target: string) =>

@@ -5,6 +5,10 @@ import { api, Auth, DiskUsage, errorText, isTermOnly, Metrics, MonitorEvent, Pol
 import { rememberAuth, startAutoTunnels } from "./connAuto";
 import { ftpApi, ftpConnect, isFtp } from "./ftpApi";
 
+/** One sync round at a time; a request during a round runs one more round after it. */
+let syncRunning: Promise<void> | null = null;
+let syncAgain = false;
+
 export const HISTORY = 90; // points kept for sparklines (3 min at 2s)
 
 export type View = "terminal" | "dashboard" | "system" | "docker" | "logs" | "cron" | "files" | "tunnels" | "alerts";
@@ -42,6 +46,8 @@ interface Store {
   windowHidden: boolean;
 
   load: () => Promise<void>;
+  /** One VS Code sync round (docs/SYNC.md); reloads the list if it changed. Never throws. */
+  sync: () => Promise<void>;
   upsert: (s: ServerProfile) => Promise<void>;
   remove: (id: string) => Promise<void>;
   select: (id: string | null) => void;
@@ -103,11 +109,39 @@ export const useStore = create<Store>((set, get) => {
       const servers = await api.loadServers();
       set({ servers, selected: servers[0]?.id ?? null });
     },
+    sync: () => {
+      if (syncRunning) {
+        syncAgain = true;
+        return syncRunning;
+      }
+      syncRunning = (async () => {
+        do {
+          syncAgain = false;
+          try {
+            const r = await api.syncNow();
+            if (r.error) console.warn("sync:", r.error);
+            if (!r.changed || !r.servers) continue;
+            const servers = r.servers;
+            // Servers deleted on the other side: close their connections first.
+            for (const s of get().servers)
+              if (!servers.some((x) => x.id === s.id) && get().live[s.id]?.state === "connected") await get().disconnect(s.id).catch(() => {});
+            const sel = get().selected;
+            set({ servers, selected: servers.some((x) => x.id === sel) ? sel : (servers[0]?.id ?? null) });
+          } catch (e) {
+            console.warn("sync failed", e);
+          }
+        } while (syncAgain);
+      })().finally(() => {
+        syncRunning = null;
+      });
+      return syncRunning;
+    },
     upsert: async (s) => {
       const list = get().servers;
       const servers = list.some((x) => x.id === s.id) ? list.map((x) => (x.id === s.id ? s : x)) : [...list, s];
       await api.saveServers(servers);
       set({ servers, selected: s.id });
+      void get().sync();
     },
     remove: async (id) => {
       await get().disconnect(id);
@@ -115,6 +149,7 @@ export const useStore = create<Store>((set, get) => {
       const servers = get().servers.filter((x) => x.id !== id);
       await api.saveServers(servers);
       set({ servers, selected: get().selected === id ? (servers[0]?.id ?? null) : get().selected });
+      void get().sync();
     },
     select: (id) => {
       set({ selected: id });

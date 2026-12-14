@@ -10,13 +10,14 @@ export const PROTOCOLS: { id: Protocol; label: string }[] = [
   { id: "serial", label: "Serial (console cable)" },
   { id: "ftp", label: "FTP" },
   { id: "ftps", label: "FTPS (FTP over TLS)" },
+  { id: "rdp", label: "RDP (Remote Desktop)" },
 ];
 
 export const DEFAULT_SERIAL: SerialConfig = { path: "", baud: 115200, dataBits: 8, parity: "none", stopBits: 1, flow: "none" };
 const BAUDS = [300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
 
 export function defaultPort(p: Protocol, implicitTls?: boolean): number {
-  return p === "telnet" ? 23 : p === "ftp" ? 21 : p === "ftps" ? (implicitTls ? 990 : 21) : p === "serial" ? 0 : 22;
+  return p === "rdp" ? 3389 : p === "telnet" ? 23 : p === "ftp" ? 21 : p === "ftps" ? (implicitTls ? 990 : 21) : p === "serial" ? 0 : 22;
 }
 
 /** The profile after picking another protocol: default port, fitting sub-settings. */
@@ -28,7 +29,7 @@ export function switchProtocol(s: ServerProfile, p: Protocol, initial?: ServerPr
     protocol: p === "ssh" ? undefined : p,
     port: sameAsSaved ? initial!.port : defaultPort(p, s.ftp?.implicitTls),
     // Telnet auto-login is off unless a user is filled in, so start empty there.
-    user: sameAsSaved ? initial!.user : p === "telnet" || p === "serial" ? "" : s.user || (p === "ssh" ? "root" : ""),
+    user: sameAsSaved ? initial!.user : p === "telnet" || p === "serial" ? "" : p === "rdp" ? (s.user === "root" ? "" : s.user) : s.user || (p === "ssh" ? "root" : ""),
     serial: p === "serial" ? (s.serial ?? { ...DEFAULT_SERIAL }) : s.serial,
     ftp: ftp ? (s.ftp ?? { passive: true }) : s.ftp,
   };

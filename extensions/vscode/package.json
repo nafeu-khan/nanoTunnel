@@ -47,6 +47,12 @@
         "icon": "$(edit)"
       },
       {
+        "command": "nanotunnel.server.setupKeyLogin",
+        "title": "Set Up Key Login…",
+        "category": "nanoTunnel",
+        "icon": "$(key)"
+      },
+      {
         "command": "nanotunnel.server.duplicate",
         "title": "Duplicate Server",
         "category": "nanoTunnel"
@@ -246,6 +252,21 @@
         "title": "Import / Export…",
         "category": "nanoTunnel",
         "icon": "$(arrow-swap)"
+      },
+      {
+        "command": "nanotunnel.sync.link",
+        "title": "Link with Desktop App…",
+        "category": "nanoTunnel"
+      },
+      {
+        "command": "nanotunnel.sync.unlink",
+        "title": "Unlink from Desktop App",
+        "category": "nanoTunnel"
+      },
+      {
+        "command": "nanotunnel.sync.now",
+        "title": "Sync with Desktop App Now",
+        "category": "nanoTunnel"
       }
     ],
     "configuration": {
@@ -329,6 +350,11 @@
           "command": "nanotunnel.server.edit",
           "when": "view == nanotunnel.servers && viewItem =~ /^server\\./",
           "group": "3_edit@1"
+        },
+        {
+          "command": "nanotunnel.server.setupKeyLogin",
+          "when": "view == nanotunnel.servers && viewItem =~ /^server\\./",
+          "group": "3_edit@4"
         },
         {
           "command": "nanotunnel.server.duplicate",

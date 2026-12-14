@@ -217,7 +217,7 @@ pub async fn backup_export(app: AppHandle, path: String, passphrase: String, inc
 }
 
 /// Temp file + rename; owner-only on Unix (the file may hold passwords, even if encrypted).
-fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".part");

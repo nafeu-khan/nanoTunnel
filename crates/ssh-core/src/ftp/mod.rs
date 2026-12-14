@@ -22,7 +22,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
-use crate::files::{check_delete_target, join, rel_parent, scan_upload, BulkReport, EntryKind, ItemError, Listing, RemoteEntry, TextFile, UploadPlan, MAX_EDIT_BYTES, MAX_ERRORS};
+use crate::files::{check_delete_target, join, parse_mode, Cancel, ChmodScope, rel_parent, scan_upload, BulkReport, EntryKind, ItemError, Listing, RemoteEntry, TextFile, UploadPlan, MAX_EDIT_BYTES, MAX_ERRORS};
 use crate::{Error, Result};
 pub use tls::CertTrust;
 
@@ -399,19 +399,71 @@ impl FtpSession {
 
     /// `SITE CHMOD` (most Unix servers have it; Windows servers usually don't). `mode`: octal like `644`.
     pub async fn chmod(&self, path: &str, mode: &str) -> Result<()> {
-        check_path(path)?;
-        if !(3..=4).contains(&mode.len()) || !mode.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
-            return Err(Error::Ftp(format!("invalid mode {mode:?}: use octal digits like 644")));
+        let r = self.chmod_many(path, mode, ChmodScope::This, |_, _| {}).await?;
+        match r.errors.into_iter().next() {
+            Some(e) => Err(Error::Ftp(e.error)),
+            None => Ok(()),
         }
+    }
+
+    /// `SITE CHMOD` for `path` and, with a recursive `scope`, everything below it (links
+    /// are skipped, never followed). A server without SITE CHMOD fails on the first item
+    /// with a clear error. `progress(done, total)` counts items.
+    pub async fn chmod_many(&self, path: &str, mode: &str, scope: ChmodScope, mut progress: impl FnMut(u64, u64) + Send) -> Result<BulkReport> {
+        check_path(path)?;
+        let bits = parse_mode(mode)?;
+        let mode = if bits > 0o777 { format!("{bits:04o}") } else { format!("{bits:03o}") };
+        let unsupported = |m: String| {
+            if m.starts_with("500") || m.starts_with("502") || m.starts_with("504") {
+                Error::Ftp(format!("this server does not support SITE CHMOD ({m})"))
+            } else {
+                Error::Ftp(m)
+            }
+        };
         let mut g = self.inner.lock().await;
         let c = self.ready(&mut g).await?;
-        let r = c.ftp.site(format!("CHMOD {mode} {path}")).await;
-        Self::after(&mut g, r).map(|_| ()).map_err(|e| match e {
-            Error::Ftp(m) if m.starts_with("500") || m.starts_with("502") || m.starts_with("504") => {
-                Error::Ftp(format!("this server does not support SITE CHMOD ({m})"))
+        let mut report = BulkReport::default();
+        let r = async {
+            progress(0, 0);
+            let mut targets: Vec<String> = Vec::new();
+            if scope == ChmodScope::This {
+                targets.push(path.to_string());
+            } else {
+                match Self::stat(c, path).await? {
+                    Some(top) if top.kind == EntryKind::Dir => {
+                        for e in Self::walk(c, top, &mut report).await? {
+                            if matches!(e.kind, EntryKind::Dir | EntryKind::File) && scope.applies(e.kind == EntryKind::Dir) {
+                                targets.push(e.path);
+                            }
+                        }
+                    }
+                    Some(top) if top.kind == EntryKind::Symlink => {
+                        return Ok(Err(Error::Refused(format!("{path} is a link: change the permissions of its target instead"))));
+                    }
+                    _ => targets.push(path.to_string()),
+                }
             }
-            e => e,
-        })
+            let total = targets.len() as u64;
+            progress(0, total);
+            for (i, t) in targets.iter().enumerate() {
+                match c.ftp.site(format!("CHMOD {mode} {t}")).await {
+                    Ok(_) => report.done += 1,
+                    Err(e) if is_conn_err(&e) => return Err(e),
+                    Err(e) => {
+                        let err = unsupported(ftp_err(e).to_string());
+                        if i == 0 && err.to_string().contains("does not support") {
+                            return Ok(Err(err));
+                        }
+                        fail(&mut report, t, err);
+                    }
+                }
+                progress(i as u64 + 1, total);
+            }
+            Ok(Ok(()))
+        }
+        .await;
+        Self::after(&mut g, r)??;
+        Ok(report)
     }
 
     // ── editor ──
@@ -463,7 +515,16 @@ impl FtpSession {
     /// RETR `remote` into `local` via `local.nanotunnel-part`. A part file left by an
     /// interrupted download is continued with REST when the server supports it.
     /// `progress(done, total)`; `total` is 0 if the server has no SIZE.
-    async fn retr_to(c: &mut Conn, remote: &str, local: &Path, progress: &mut (dyn FnMut(u64, u64) + Send)) -> std::result::Result<Result<u64>, FtpError> {
+    async fn retr_to(
+        c: &mut Conn,
+        remote: &str,
+        local: &Path,
+        cancel: &Cancel,
+        progress: &mut (dyn FnMut(u64, u64) + Send),
+    ) -> std::result::Result<Result<u64>, FtpError> {
+        if cancel.is_cancelled() {
+            return Ok(Err(Error::Cancelled));
+        }
         let total = match c.ftp.size(remote).await {
             Ok(n) => Some(n as u64),
             Err(e) if is_conn_err(&e) => return Err(e),
@@ -524,6 +585,9 @@ impl FtpSession {
             let mut buf = vec![0u8; CHUNK];
             let copied: std::io::Result<()> = async {
                 loop {
+                    if cancel.is_cancelled() {
+                        return Ok(());
+                    }
                     let n = s.read(&mut buf).await?;
                     if n == 0 {
                         break;
@@ -536,6 +600,13 @@ impl FtpSession {
             }
             .await;
             drop(dst);
+            if copied.is_ok() && cancel.is_cancelled() {
+                // The user stopped it: no part file kept for a resume. ABOR keeps the
+                // control connection usable (if that fails it is dropped and reopened).
+                tokio::fs::remove_file(&part).await.ok();
+                c.ftp.abort(s).await?;
+                return Ok(Err(Error::Cancelled));
+            }
             if let Err(e) = copied {
                 // Kept for a later resume if the server can resume; else removed.
                 drop(s);
@@ -554,25 +625,51 @@ impl FtpSession {
         unreachable!()
     }
 
-    pub async fn download(&self, remote: &str, local: &Path, mut progress: impl FnMut(u64, u64) + Send) -> Result<u64> {
+    pub async fn download(&self, remote: &str, local: &Path, progress: impl FnMut(u64, u64) + Send) -> Result<u64> {
+        self.download_with_cancel(remote, local, &Cancel::default(), progress).await
+    }
+
+    /// [`Self::download`] that stops between chunks when `cancel` is set (part file removed).
+    pub async fn download_with_cancel(&self, remote: &str, local: &Path, cancel: &Cancel, mut progress: impl FnMut(u64, u64) + Send) -> Result<u64> {
         check_path(remote)?;
         let mut g = self.inner.lock().await;
         let c = self.ready(&mut g).await?;
-        let r = Self::retr_to(c, remote, local, &mut progress).await;
-        Self::after(&mut g, r)?
+        let r = Self::retr_to(c, remote, local, cancel, &mut progress).await;
+        let r = Self::after(&mut g, r);
+        Self::cancelled(cancel, &mut g, r)?
+    }
+
+    /// After a cancel, whatever went wrong while stopping is reported as [`Error::Cancelled`],
+    /// and the control connection is dropped (its replies may be out of step); the next
+    /// action logs in again.
+    fn cancelled<T>(cancel: &Cancel, g: &mut Inner, r: Result<T>) -> Result<T> {
+        match r {
+            Err(_) if cancel.is_cancelled() => {
+                g.conn = None;
+                Err(Error::Cancelled)
+            }
+            r => r,
+        }
     }
 
     /// Uploads into `remote_dir` as `name.nanotunnel-part`, then renames it into place.
     /// Refuses to overwrite. A part file left on the server by an interrupted upload is
     /// continued with REST when the server supports it.
-    pub async fn upload(&self, local: &Path, remote_dir: &str, mut progress: impl FnMut(u64, u64) + Send) -> Result<String> {
+    pub async fn upload(&self, local: &Path, remote_dir: &str, progress: impl FnMut(u64, u64) + Send) -> Result<String> {
+        self.upload_with_cancel(local, remote_dir, &Cancel::default(), progress).await
+    }
+
+    /// [`Self::upload`] that stops between chunks when `cancel` is set (the part file on
+    /// the server is removed).
+    pub async fn upload_with_cancel(&self, local: &Path, remote_dir: &str, cancel: &Cancel, mut progress: impl FnMut(u64, u64) + Send) -> Result<String> {
         let name = local.file_name().and_then(|n| n.to_str()).ok_or_else(|| Error::InvalidName(local.display().to_string()))?;
         check_name(name)?;
         check_path(remote_dir)?;
         let mut g = self.inner.lock().await;
         let c = self.ready(&mut g).await?;
-        let r = Self::stor_from(c, local, remote_dir, &mut progress).await;
-        Self::after(&mut g, r)?
+        let r = Self::stor_from(c, local, remote_dir, cancel, &mut progress).await;
+        let r = Self::after(&mut g, r);
+        Self::cancelled(cancel, &mut g, r)?
     }
 
     /// [`Self::upload`] on an open connection. The outer error is the connection's,
@@ -581,8 +678,12 @@ impl FtpSession {
         c: &mut Conn,
         local: &Path,
         remote_dir: &str,
+        cancel: &Cancel,
         progress: &mut (dyn FnMut(u64, u64) + Send),
     ) -> std::result::Result<Result<String>, FtpError> {
+        if cancel.is_cancelled() {
+            return Ok(Err(Error::Cancelled));
+        }
         let Some(name) = local.file_name().and_then(|n| n.to_str()) else {
             return Ok(Err(Error::InvalidName(local.display().to_string())));
         };
@@ -630,6 +731,13 @@ impl FtpSession {
                 let mut done = offset;
                 let mut buf = vec![0u8; CHUNK];
                 loop {
+                    if cancel.is_cancelled() {
+                        // End the upload normally (ABOR replies differ between servers on
+                        // STOR), then remove the part file: the user stopped it, no resume.
+                        s.finish().await?;
+                        c.ftp.rm(&part).await?;
+                        return Ok(Err(Error::Cancelled));
+                    }
                     let n = src.read(&mut buf).await.map_err(FtpError::ConnectionError)?;
                     if n == 0 {
                         break;
@@ -754,7 +862,18 @@ impl FtpSession {
 
     /// Downloads files and folders (recursively) into `local_dir`. Never overwrites local
     /// files. Links and special entries are skipped. Progress in bytes.
-    pub async fn download_many(&self, paths: &[String], local_dir: &Path, mut progress: impl FnMut(u64, u64) + Send) -> Result<BulkReport> {
+    pub async fn download_many(&self, paths: &[String], local_dir: &Path, progress: impl FnMut(u64, u64) + Send) -> Result<BulkReport> {
+        self.download_many_with_cancel(paths, local_dir, &Cancel::default(), progress).await
+    }
+
+    /// [`Self::download_many`] that stops between chunks and files when `cancel` is set.
+    pub async fn download_many_with_cancel(
+        &self,
+        paths: &[String],
+        local_dir: &Path,
+        cancel: &Cancel,
+        mut progress: impl FnMut(u64, u64) + Send,
+    ) -> Result<BulkReport> {
         let mut g = self.inner.lock().await;
         let c = self.ready(&mut g).await?;
         let mut report = BulkReport::default();
@@ -798,31 +917,36 @@ impl FtpSession {
             }
             let total: u64 = files.iter().map(|f| f.2).sum();
             let mut base = 0u64;
+            cancel.set_files_total(files.len());
             progress(0, total);
             for (remote, local, size) in files {
                 if tokio::fs::symlink_metadata(&local).await.is_ok() {
                     fail(&mut report, &remote, Error::Exists(local.display().to_string()));
                     base += size;
+                    cancel.file_done();
                     continue;
                 }
                 if let Some(parent) = local.parent() {
                     tokio::fs::create_dir_all(parent).await.ok();
                 }
                 let mut p = |d: u64, _t: u64| progress(base + d.min(size), total);
-                match Self::retr_to(c, &remote, &local, &mut p).await? {
+                match Self::retr_to(c, &remote, &local, cancel, &mut p).await? {
                     Ok(n) => {
                         report.done += 1;
                         report.bytes += n;
                     }
+                    Err(Error::Cancelled) => return Ok(Err(Error::Cancelled)),
                     Err(e) => fail(&mut report, &remote, e),
                 }
                 base += size;
+                cancel.file_done();
                 progress(base, total);
             }
-            Ok(())
+            Ok(Ok(()))
         }
         .await;
-        Self::after(&mut g, r)?;
+        let r = Self::after(&mut g, r);
+        Self::cancelled(cancel, &mut g, r)??;
         Ok(report)
     }
 
@@ -830,16 +954,32 @@ impl FtpSession {
     /// created (an existing remote folder is merged into); files never overwrite.
     /// Links and special files inside folders are skipped. Progress in bytes
     /// (total 0 while scanning).
-    pub async fn upload_many(&self, locals: &[PathBuf], remote_dir: &str, mut progress: impl FnMut(u64, u64) + Send) -> Result<BulkReport> {
+    pub async fn upload_many(&self, locals: &[PathBuf], remote_dir: &str, progress: impl FnMut(u64, u64) + Send) -> Result<BulkReport> {
+        self.upload_many_with_cancel(locals, remote_dir, &Cancel::default(), progress).await
+    }
+
+    /// [`Self::upload_many`] that stops between chunks and files when `cancel` is set
+    /// (files already uploaded stay; the one being sent is removed).
+    pub async fn upload_many_with_cancel(
+        &self,
+        locals: &[PathBuf],
+        remote_dir: &str,
+        cancel: &Cancel,
+        mut progress: impl FnMut(u64, u64) + Send,
+    ) -> Result<BulkReport> {
         check_path(remote_dir)?;
         progress(0, 0);
         let (UploadPlan { dirs, files }, mut report) = scan_upload(locals, check_name).await?;
+        cancel.check()?;
         let mut g = self.inner.lock().await;
         let c = self.ready(&mut g).await?;
         let dest = Self::resolve(&c.home, remote_dir);
         let r = async {
             let mut ok_dirs: std::collections::HashSet<&str> = std::collections::HashSet::new();
             for rel in &dirs {
+                if cancel.is_cancelled() {
+                    return Ok(Err(Error::Cancelled));
+                }
                 if rel_parent(rel).is_some_and(|p| !ok_dirs.contains(p)) {
                     continue; // its parent failed (already reported)
                 }
@@ -861,31 +1001,36 @@ impl FtpSession {
             }
             let total: u64 = files.iter().map(|f| f.2).sum();
             let mut base = 0u64;
+            cancel.set_files_total(files.len());
             progress(0, total);
             for (local, rel, size) in &files {
                 let size = *size;
                 if !rel.is_empty() && !ok_dirs.contains(rel.as_str()) {
                     base += size;
+                    cancel.file_done();
                     continue;
                 }
                 let dir = if rel.is_empty() { dest.clone() } else { join(&dest, rel) };
                 let mut p = |d: u64, _t: u64| progress(base + d.min(size), total);
-                match Self::stor_from(c, local, &dir, &mut p).await {
+                match Self::stor_from(c, local, &dir, cancel, &mut p).await {
                     Ok(Ok(_)) => {
                         report.done += 1;
                         report.bytes += size;
                     }
+                    Ok(Err(Error::Cancelled)) => return Ok(Err(Error::Cancelled)),
                     Ok(Err(e)) => fail(&mut report, &local.display().to_string(), e),
                     Err(e) if is_conn_err(&e) => return Err(e),
                     Err(e) => fail(&mut report, &local.display().to_string(), ftp_err(e)),
                 }
                 base += size;
+                cancel.file_done();
                 progress(base.min(total), total);
             }
-            Ok(())
+            Ok(Ok(()))
         }
         .await;
-        Self::after(&mut g, r)?;
+        let r = Self::after(&mut g, r);
+        Self::cancelled(cancel, &mut g, r)??;
         Ok(report)
     }
 }

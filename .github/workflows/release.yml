@@ -54,6 +54,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
       - run: npm ci
+      # Tag v1.2.3 → app version 1.2.3 (installer names, updater's latest.json, Android versionCode).
+      # The updater only offers a release whose version is higher than the installed one.
+      - name: Version from tag
+        if: github.ref_type == 'tag'
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || { echo "::error::tag $GITHUB_REF_NAME is not vX.Y.Z"; exit 1; }
+          node -e 'const fs=require("fs");for(const f of ["src-tauri/tauri.conf.json","package.json"]){const j=JSON.parse(fs.readFileSync(f));j.version=process.argv[1];fs.writeFileSync(f,JSON.stringify(j,null,2)+"\n")}' "$v"
+          echo "building version $v"
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -109,6 +118,15 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: nt-keeper, path: target/keeper }
       - run: npm ci
+      # Tag v1.2.3 → app version 1.2.3 (installer names, updater's latest.json, Android versionCode).
+      # The updater only offers a release whose version is higher than the installed one.
+      - name: Version from tag
+        if: github.ref_type == 'tag'
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || { echo "::error::tag $GITHUB_REF_NAME is not vX.Y.Z"; exit 1; }
+          node -e 'const fs=require("fs");for(const f of ["src-tauri/tauri.conf.json","package.json"]){const j=JSON.parse(fs.readFileSync(f));j.version=process.argv[1];fs.writeFileSync(f,JSON.stringify(j,null,2)+"\n")}' "$v"
+          echo "building version $v"
       - name: Build APK
         run: NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" npm run tauri android build -- --apk
       # Optional signing, same as dev/sign-apk.sh. Runs only when both secrets exist:

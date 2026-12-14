@@ -16,6 +16,8 @@ import { register as dashboard } from "./features/dashboard";
 import { register as agent } from "./features/agent";
 import { register as remoteSsh } from "./features/remoteSsh";
 import { register as importExport } from "./features/importExport";
+import { register as keySetup } from "./features/keySetup";
+import { register as appSync } from "./features/appSync";
 import { createE2e, isE2e, type E2eApi } from "./core/e2e";
 
 // ---- FEATURES: each module adds its register function here -------------------------------
@@ -29,6 +31,8 @@ const FEATURES: FeatureRegister[] = [
   agent,
   remoteSsh,
   importExport,
+  keySetup,
+  appSync,
   /* features */
 ];
 // --------------------------------------------------------------------------------------------

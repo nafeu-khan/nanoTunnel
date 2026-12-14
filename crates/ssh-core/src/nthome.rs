@@ -13,16 +13,18 @@
 //!   shell/bash/bashrc            (used via bash --rcfile)
 //!   themes/*.omp.json            bundled oh-my-posh themes
 //!   oh-my-zsh/                   pinned oh-my-zsh, unpacked on the server
+//!   oh-my-zsh/custom/plugins/    pinned zsh-autosuggestions, zsh-syntax-highlighting
 //!   cache/                       oh-my-posh (OMP_CACHE_DIR) + oh-my-zsh caches, zcompdump
 //!   run/ log/                    nt-keeper sockets and log
 //!   alerts/ cron-backups/        "On server" alerts and crontab backups (alerts.rs, cron.rs)
 //!   licenses/                    oh-my-posh and oh-my-zsh licences
 //! ```
 //!
-//! The big pieces (oh-my-posh ~14 MB, the oh-my-zsh tarball ~3.6 MB) are not
-//! part of the app: the *client* downloads them once into its own cache dir,
-//! checks a pinned SHA-256, and uploads them over the existing SFTP channel
-//! (oh-my-posh gzipped on the way, ~3x smaller). nt-keeper is embedded.
+//! The big pieces (oh-my-posh ~14 MB, the oh-my-zsh tarball ~3.6 MB, the zsh
+//! plugin tarballs ~0.2 MB) are not part of the app: the *client* downloads
+//! them once into its own cache dir, checks a pinned SHA-256, and uploads them
+//! over the existing SFTP channel (oh-my-posh gzipped on the way, ~3x smaller).
+//! nt-keeper is embedded.
 //!
 //! Server cost: status = one exec; install = one exec to look, SFTP uploads,
 //! one exec to unpack (+ status); configure = SFTP only; remove = two execs.
@@ -88,6 +90,54 @@ pub const OMZ: Asset = Asset {
     sha256: "fb55a930cbd8df33fcd20c1cef99e74b832143081680706233c1a2036ee141b3",
     size: 3_584_128,
 };
+
+/// A zsh plugin unpacked into `~/.nanotunnel/oh-my-zsh/custom/plugins/<name>/`
+/// (GitHub archive of a release tag, pinned by commit + SHA-256). `.zshrc`
+/// sources `<name>.zsh` unless the user's own rc already loaded the plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZshPlugin {
+    /// Directory and manifest component name; the entry file is `<name>.zsh`.
+    pub name: &'static str,
+    /// Release tag (manifest version).
+    pub version: &'static str,
+    /// Commit of that tag; the archive's top directory is `<name>-<commit>`.
+    pub commit: &'static str,
+    pub asset: Asset,
+    pub license: &'static str,
+    /// SPDX id for licenses/README.
+    pub spdx: &'static str,
+}
+
+/// Grey suggestions from history while typing (→ or End accepts), and command
+/// colouring. Highlighting is loaded last (see zshrc). ~186 KB download together.
+pub const ZSH_PLUGINS: [ZshPlugin; 2] = [
+    ZshPlugin {
+        name: "zsh-autosuggestions",
+        version: "v0.7.1",
+        commit: "e52ee8ca55bcc56a17c828767a3f98f22a68d4eb",
+        asset: Asset {
+            name: "zsh-autosuggestions-e52ee8ca55bcc56a17c828767a3f98f22a68d4eb.tar.gz",
+            url: "https://codeload.github.com/zsh-users/zsh-autosuggestions/tar.gz/e52ee8ca55bcc56a17c828767a3f98f22a68d4eb",
+            sha256: "166fad9326c99904fd3b16b5d770efb4f5df39a674599e72bba8fc41636ab065",
+            size: 29_986,
+        },
+        license: include_str!("../assets/nthome/licenses/zsh-autosuggestions.LICENSE"),
+        spdx: "MIT",
+    },
+    ZshPlugin {
+        name: "zsh-syntax-highlighting",
+        version: "0.8.0",
+        commit: "db085e4661f6aafd24e5acb5b2e17e4dd5dddf3e",
+        asset: Asset {
+            name: "zsh-syntax-highlighting-db085e4661f6aafd24e5acb5b2e17e4dd5dddf3e.tar.gz",
+            url: "https://codeload.github.com/zsh-users/zsh-syntax-highlighting/tar.gz/db085e4661f6aafd24e5acb5b2e17e4dd5dddf3e",
+            sha256: "874999413d147b7ad6776077e1b756d31d68284f9ef2ef240b33a4c842f0e1d8",
+            size: 156_434,
+        },
+        license: include_str!("../assets/nthome/licenses/zsh-syntax-highlighting.LICENSE"),
+        spdx: "BSD-3-Clause",
+    },
+];
 
 /// Bundled oh-my-posh themes (from the same oh-my-posh release). First = default.
 const THEMES: [(&str, &str); 5] = [
@@ -416,6 +466,19 @@ fn theme_json(raw: &str) -> String {
 
 fn shell_files() -> Vec<SmallFile> {
     let f = |path: &str, content: &str, mode| SmallFile { path: path.into(), content: with_newline(content), mode };
+    let mut readme = format!(
+        "Third-party software installed here by nanoTunnel:\n\
+         - oh-my-posh {POSH_VERSION} (bin/oh-my-posh, themes/): MIT, see oh-my-posh.LICENSE\n\
+         - oh-my-zsh {OMZ_COMMIT} (oh-my-zsh/): MIT, see oh-my-zsh.LICENSE\n"
+    );
+    for p in &ZSH_PLUGINS {
+        readme.push_str(&format!(
+            "- {n} {v} (oh-my-zsh/custom/plugins/{n}/): {l}, see {n}.LICENSE\n",
+            n = p.name,
+            v = p.version,
+            l = p.spdx
+        ));
+    }
     let mut v = vec![
         f("shell/start.sh", START_SH, 0o755),
         f("shell/zsh/.zshenv", ZSHENV, 0o644),
@@ -425,16 +488,11 @@ fn shell_files() -> Vec<SmallFile> {
         f("shell/bash/bashrc", BASHRC, 0o644),
         f("licenses/oh-my-posh.LICENSE", POSH_LICENSE, 0o644),
         f("licenses/oh-my-zsh.LICENSE", OMZ_LICENSE, 0o644),
-        f(
-            "licenses/README",
-            &format!(
-                "Third-party software installed here by nanoTunnel:\n\
-                 - oh-my-posh {POSH_VERSION} (bin/oh-my-posh, themes/): MIT, see oh-my-posh.LICENSE\n\
-                 - oh-my-zsh {OMZ_COMMIT} (oh-my-zsh/): MIT, see oh-my-zsh.LICENSE\n"
-            ),
-            0o644,
-        ),
+        f("licenses/README", &readme, 0o644),
     ];
+    for p in &ZSH_PLUGINS {
+        v.push(f(&format!("licenses/{}.LICENSE", p.name), p.license, 0o644));
+    }
     for (name, raw) in THEMES {
         v.push(f(&format!("themes/{name}.omp.json"), &theme_json(raw), 0o644));
     }
@@ -471,6 +529,7 @@ if [ -d "$d" ] && [ ! -L "$d" ]; then
   [ -x "$d/bin/nt-keeper" ] && echo KEEPER=1
   [ -x "$d/bin/oh-my-posh" ] && echo POSH=1
   [ -f "$d/oh-my-zsh/oh-my-zsh.sh" ] && echo OMZ=1
+  for p in zsh-autosuggestions zsh-syntax-highlighting; do [ -f "$d/oh-my-zsh/custom/plugins/$p/$p.zsh" ] && echo "ZPLUG=$p"; done
   # A launcher that does not parse (e.g. CRLF from an old Windows build) counts as missing, so Update/Repair rewrites it.
   [ -f "$d/shell/start.sh" ] && sh -n "$d/shell/start.sh" 2>/dev/null && echo START=1
   echo "SIZE=$(du -sk "$d" 2>/dev/null | cut -f1)"
@@ -490,6 +549,8 @@ pub struct RawStatus {
     pub keeper: bool,
     pub posh: bool,
     pub omz: bool,
+    /// [`ZSH_PLUGINS`] names whose entry file is present.
+    pub zplugins: Vec<String>,
     pub start: bool,
     pub size_kb: u64,
     pub config: Option<String>,
@@ -514,6 +575,8 @@ pub fn parse_status(out: &str) -> RawStatus {
             cfg.push('\n');
         } else if let Some(v) = line.strip_prefix("MANIFEST ") {
             r.manifest = serde_json::from_str(v).ok();
+        } else if let Some(v) = line.strip_prefix("ZPLUG=") {
+            r.zplugins.push(v.trim().to_string());
         } else if let Some(v) = line.strip_prefix("KLIST ") {
             r.sessions = crate::persist::parse_keeper_list(v);
         } else {
@@ -552,13 +615,18 @@ impl RawStatus {
     fn needs(&self, arch: Arch) -> Needs {
         let m = self.manifest.as_ref();
         let a = Some(arch.name());
+        let omz = !(self.omz && comp_is(m, C_OMZ, OMZ_COMMIT, None));
         Needs {
             keeper: match keeper_version(arch) {
                 Some(v) => !(self.keeper && comp_is(m, C_KEEPER, &v, a)),
                 None => false, // nothing newer to offer
             },
             posh: !(self.posh && comp_is(m, C_POSH, POSH_VERSION, a)),
-            omz: !(self.omz && comp_is(m, C_OMZ, OMZ_COMMIT, None)),
+            omz,
+            // They live inside oh-my-zsh/, so a new oh-my-zsh brings them again.
+            zplugins: ZSH_PLUGINS.map(|p| {
+                omz || !(self.zplugins.iter().any(|n| n == p.name) && comp_is(m, p.name, p.version, None))
+            }),
             files: !(self.start && comp_is(m, C_SHELL, &shell_files_version(), None)),
         }
     }
@@ -574,7 +642,8 @@ impl RawStatus {
                     && !(has(C_KEEPER) && n.keeper)
                     && !(has(C_POSH) && n.posh)
                     && !(has(C_OMZ) && n.omz)
-                    && !(has(C_SHELL) && n.files)
+                    // the plugins belong to the shell: an install from before they existed updates
+                    && !(has(C_SHELL) && (n.files || n.zplugins.contains(&true)))
             }
             _ => false,
         };
@@ -599,6 +668,8 @@ struct Needs {
     keeper: bool,
     posh: bool,
     omz: bool,
+    /// Per [`ZSH_PLUGINS`] entry.
+    zplugins: [bool; ZSH_PLUGINS.len()],
     files: bool,
 }
 
@@ -926,9 +997,14 @@ fn unix_now() -> u64 {
 const POSH_TMP: &str = "bin/.oh-my-posh.gz.nt-part";
 const OMZ_TMP: &str = "cache/.oh-my-zsh.tar.gz.nt-part";
 
-/// The one exec after the uploads: unpack and verify oh-my-posh / oh-my-zsh
-/// where new ones were uploaded, then report status.
-fn finish_script(posh: Option<&Asset>, omz: bool) -> String {
+/// Upload temp name of a zsh plugin archive, relative to ~/.nanotunnel.
+fn zplugin_tmp(p: &ZshPlugin) -> String {
+    format!("cache/.{}.tar.gz.nt-part", p.name)
+}
+
+/// The one exec after the uploads: unpack and verify oh-my-posh / oh-my-zsh /
+/// zsh plugins where new ones were uploaded, then report status.
+fn finish_script(posh: Option<&Asset>, omz: bool, zplugins: &[&ZshPlugin]) -> String {
     let mut s = String::from(
         "d=\"$HOME/.nanotunnel\"\ncd \"$d\" || exit 1\numask 077\n\
          fail() { echo \"$*\" >&2; exit 1; }\n",
@@ -957,6 +1033,20 @@ fn finish_script(posh: Option<&Asset>, omz: bool) -> String {
              rm -rf oh-my-zsh cache/oh-my-zsh/* cache/zcompdump-* && mv .oh-my-zsh.new/ohmyzsh-{c} oh-my-zsh && rm -rf .oh-my-zsh.new || fail 'could not install oh-my-zsh'\n",
             t = OMZ_TMP,
             c = OMZ_COMMIT,
+        ));
+    }
+    for p in zplugins {
+        // Into oh-my-zsh/custom/plugins/<name>; their tests, specs and images (~1.4 MB) are dropped.
+        s.push_str(&format!(
+            "rm -rf .zplugin.new && mkdir .zplugin.new || fail 'could not create .zplugin.new'\n\
+             tar -xzf {t} -C .zplugin.new 2>/dev/null; \
+             [ -f .zplugin.new/{n}-{c}/{n}.zsh ] || {{ rm -rf .zplugin.new; fail 'unpacking {n} failed (needs tar and gzip)'; }}\n\
+             rm -f {t}\n\
+             (cd .zplugin.new/{n}-{c} && rm -rf .github tests spec images highlighters/*/test-data)\n\
+             mkdir -p oh-my-zsh/custom/plugins && rm -rf oh-my-zsh/custom/plugins/{n} && mv .zplugin.new/{n}-{c} oh-my-zsh/custom/plugins/{n} && rm -rf .zplugin.new || fail 'could not install {n}'\n",
+            t = zplugin_tmp(p),
+            n = p.name,
+            c = p.commit,
         ));
     }
     s.push_str(STATUS_SCRIPT);
@@ -1052,6 +1142,7 @@ pub async fn install(
     if !want_shell {
         needs.posh = false;
         needs.omz = false;
+        needs.zplugins = [false; ZSH_PLUGINS.len()];
         needs.files = false;
     }
 
@@ -1087,6 +1178,16 @@ pub async fn install(
         None
     };
 
+    let mut zplugin_tgz: Vec<(&ZshPlugin, Vec<u8>)> = Vec::new();
+    for (p, _) in ZSH_PLUGINS.iter().zip(needs.zplugins).filter(|(_, n)| *n) {
+        let path = fetch(cache_dir, &p.asset, |d, t| step(&format!("Downloading {}", p.name), d, t)).await?;
+        let data = tokio::fs::read(&path).await?;
+        if sha256_hex(&data) != p.asset.sha256 {
+            return Err(other(format!("cached {} is corrupt; try again", p.asset.name)));
+        }
+        zplugin_tgz.push((p, data));
+    }
+
     step("Preparing ~/.nanotunnel", 0, 0);
     let remote = Remote::detect(s).await;
     let nt = remote.prepare(s).await?;
@@ -1102,6 +1203,11 @@ pub async fn install(
     if let Some(tgz) = &omz_tgz {
         let u = Upload { tmp: OMZ_TMP, dest: None, data: tgz, mode: 0o600 };
         remote.put(s, &nt, u, &mut |d, t| step("Uploading oh-my-zsh", d, t)).await?;
+    }
+    for (p, tgz) in &zplugin_tgz {
+        let tmp = zplugin_tmp(p);
+        let u = Upload { tmp: &tmp, dest: None, data: tgz, mode: 0o600 };
+        remote.put(s, &nt, u, &mut |d, t| step(&format!("Uploading {}", p.name), d, t)).await?;
     }
     let mut files = if needs.files { shell_files() } else { Vec::new() };
     if want_shell {
@@ -1122,7 +1228,8 @@ pub async fn install(
     }
 
     step("Unpacking on the server", 0, 0);
-    let script = finish_script(needs.posh.then(|| arch.posh()), needs.omz);
+    let zplugins: Vec<&ZshPlugin> = zplugin_tgz.iter().map(|(p, _)| *p).collect();
+    let script = finish_script(needs.posh.then(|| arch.posh()), needs.omz, &zplugins);
     let (code, out, err) = run(s, &sh(&script)).await?;
     if code != Some(0) {
         let detail = if err.trim().is_empty() { out.trim() } else { err.trim() };
@@ -1145,6 +1252,13 @@ pub async fn install(
         }
         if after.omz {
             m.components.insert(C_OMZ.into(), Component { version: OMZ_COMMIT.into(), arch: None });
+        }
+        for p in &ZSH_PLUGINS {
+            if after.zplugins.iter().any(|n| n == p.name) {
+                m.components.insert(p.name.into(), Component { version: p.version.into(), arch: None });
+            } else {
+                m.components.remove(p.name);
+            }
         }
         if after.start {
             m.components.insert(C_SHELL.into(), Component { version: shell_files_version(), arch: None });
@@ -1252,7 +1366,7 @@ mod tests {
 
     #[test]
     fn status_parsing() {
-        let m = Manifest {
+        let mut m = Manifest {
             version: HOME_VERSION.into(),
             components: [
                 (C_POSH.to_string(), Component { version: POSH_VERSION.into(), arch: Some("x86_64".into()) }),
@@ -1262,11 +1376,24 @@ mod tests {
             .into(),
             installed: 1,
         };
-        let out = format!(
-            "UNAME=Linux x86_64\nDIR=1\nPOSH=1\nOMZ=1\nSTART=1\nSIZE=4242\nCFG # c\nCFG STYLE=styled\nCFG THEME=atomic\n\
-             MANIFEST {}\n",
+        // An install from before the zsh plugins existed: shell files and plugins are due.
+        let old = format!(
+            "UNAME=Linux x86_64\nDIR=1\nPOSH=1\nOMZ=1\nSTART=1\nMANIFEST {}\n",
             serde_json::to_string(&m).unwrap()
         );
+        let raw = parse_status(&old);
+        assert!(!raw.to_status().up_to_date && raw.to_status().shell);
+        let n = raw.needs(Arch::X86_64);
+        assert!(n.zplugins.iter().all(|x| *x) && !n.omz && !n.posh, "{n:?}");
+        for p in &ZSH_PLUGINS {
+            m.components.insert(p.name.into(), Component { version: p.version.into(), arch: None });
+        }
+        let out = format!(
+            "UNAME=Linux x86_64\nDIR=1\nPOSH=1\nOMZ=1\nZPLUG=zsh-autosuggestions\nZPLUG=zsh-syntax-highlighting\nSTART=1\n\
+             SIZE=4242\nCFG # c\nCFG STYLE=styled\nCFG THEME=atomic\nMANIFEST {}\n",
+            serde_json::to_string(&m).unwrap()
+        );
+        assert_eq!(parse_status(&out).needs(Arch::X86_64).zplugins, [false; ZSH_PLUGINS.len()]);
         let st = parse_status(&out).to_status();
         assert!(st.installed && st.up_to_date && st.shell && st.supported && !st.keeper);
         assert_eq!(st.arch.as_deref(), Some("x86_64"));
@@ -1278,6 +1405,14 @@ mod tests {
         assert!(!parse_status(&old).to_status().up_to_date);
         // a file missing → not up to date
         assert!(!parse_status(&out.replace("POSH=1\n", "")).to_status().up_to_date);
+        assert!(!parse_status(&out.replace("ZPLUG=zsh-syntax-highlighting\n", "")).to_status().up_to_date);
+        // a new oh-my-zsh replaces the directory the plugins live in
+        let n = parse_status(&out.replace(OMZ_COMMIT, "0000")).needs(Arch::X86_64);
+        assert!(n.omz && n.zplugins.iter().all(|x| *x));
+        // the status script checks every plugin
+        for p in &ZSH_PLUGINS {
+            assert!(STATUS_SCRIPT.contains(p.name), "{}", p.name);
+        }
 
         let none = parse_status("UNAME=Darwin arm64\n").to_status();
         assert!(!none.installed && !none.supported && none.arch.is_none() && none.config.is_none());
@@ -1288,7 +1423,7 @@ mod tests {
     fn scripts_parse_with_sh_n() {
         let scripts = [
             STATUS_SCRIPT.to_string(),
-            finish_script(Some(&POSH_AMD64), true),
+            finish_script(Some(&POSH_AMD64), true, &ZSH_PLUGINS.iter().collect::<Vec<_>>()),
             remove_script(&["nt-1".into(), "bad name".into()]),
             START_SH.to_string(),
         ];

@@ -49,6 +49,8 @@ pub enum Protocol {
     Serial,
     Ftp,
     Ftps,
+    /// Remote Desktop: opened in the system's RDP client (rdp.rs), optionally via `jump_via`.
+    Rdp,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,16 +112,25 @@ pub fn servers_load(app: AppHandle) -> Result<Vec<ServerProfile>, String> {
     }
 }
 
+/// Held while servers.json is written, and by a sync round (sync.rs) for its whole
+/// load → merge → save, so the two never interleave.
+pub(crate) static LIST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[tauri::command]
 pub fn servers_save(app: AppHandle, servers: Vec<ServerProfile>) -> Result<(), String> {
-    let p = path(&app)?;
+    let _g = LIST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    save_unlocked(&app, &servers)
+}
+
+/// [`servers_save`] for a caller that already holds [`LIST_LOCK`].
+pub(crate) fn save_unlocked(app: &AppHandle, servers: &[ServerProfile]) -> Result<(), String> {
+    let p = path(app)?;
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    // Write-then-rename so a crash never leaves a half-written file.
-    let tmp = p.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&servers).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    std::fs::rename(tmp, p).map_err(|e| e.to_string())
+    // Write-then-rename so a crash never leaves a half-written file; owner-only (0600) on Unix.
+    let data = serde_json::to_vec_pretty(&servers).map_err(|e| e.to_string())?;
+    crate::backup::write_private(&p, &data).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

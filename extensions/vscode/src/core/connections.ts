@@ -422,6 +422,22 @@ export class ConnectionManagerImpl implements ConnectionManager, vscode.Disposab
     });
   }
 
+  /**
+   * Logs in once with `override` applied to the saved profile, then closes. Checks a login method
+   * (e.g. a newly authorized key) without touching the live connection or the saved profile.
+   */
+  async probe(serverId: string, override: Partial<ServerProfile>): Promise<void> {
+    const data = await this.deps.vault.read();
+    const saved = data.servers.find((s) => s.id === serverId);
+    if (!saved) throw new ConnectionError(`Unknown server id ${serverId}`);
+    const server: ServerProfile = { ...saved, ...override, id: saved.id };
+    const jump = server.jumpVia ? await this.connectChain(server.jumpVia, [serverId]) : undefined;
+    const creds = await this.resolveCreds(server, data, false);
+    const sock = jump ? await this.forward(jump, server) : undefined;
+    const client = await this.handshake(server, creds, sock, jump ? `via ${jump.server.name}` : undefined);
+    client.end();
+  }
+
   async disconnect(serverId: string): Promise<void> {
     const c = this.conns.get(serverId);
     if (!c) {

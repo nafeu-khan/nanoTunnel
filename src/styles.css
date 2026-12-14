@@ -305,8 +305,24 @@ button.link { background: none; border: 0; color: var(--cyan); padding: 2px 0; }
 
 .files-foot { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--line); background: var(--panel); min-height: 46px; }
 .files-foot .sub { margin-right: auto; }
-.transfers { border-top: 1px solid var(--line); padding: 8px 12px; background: var(--panel); max-height: 30vh; overflow-y: auto; }
-.transfer { display: grid; grid-template-columns: minmax(100px, 260px) 1fr minmax(90px, auto); gap: 10px; align-items: center; font-size: 12px; padding: 3px 0; }
+.transfers { border-top: 1px solid var(--line); padding: 4px 12px 6px; background: var(--panel); max-height: 30vh; overflow-y: auto; flex: none; }
+.transfers.closed { padding-bottom: 4px; }
+.transfers-head { display: flex; gap: 14px; align-items: center; font-size: 12px; position: sticky; top: 0; background: var(--panel); }
+.transfers-head button.link:first-child { color: var(--muted); margin-right: auto; }
+.transfer { display: grid; grid-template-columns: minmax(100px, 260px) 1fr minmax(90px, auto) 22px; gap: 10px; align-items: center; font-size: 12px; padding: 3px 0; }
+.transfer .t-name, .transfer .t-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.transfer .t-status { font-variant-numeric: tabular-nums; }
+.transfer.failed .t-status { color: var(--red); }
+.transfer .t-x { padding: 0; width: 22px; height: 20px; font-size: 11px; line-height: 1; background: none; border-color: transparent; color: var(--muted); }
+.transfer .t-x:hover { color: var(--red); border-color: var(--line); }
+.perm-dialog { width: min(340px, calc(100vw - 32px)); }
+.perm-dialog .perm-name { margin: 0; overflow-wrap: anywhere; }
+.perm-grid { border-collapse: collapse; font-size: 12px; }
+.perm-grid th { font-weight: normal; color: var(--muted); padding: 3px 10px 3px 0; text-align: left; }
+.perm-grid thead th { text-align: center; } .perm-grid td { text-align: center; padding: 3px 10px; }
+.perm-grid input { margin: 0; cursor: pointer; }
+.form input.bad { border-color: var(--red); }
+.perm-recurse { align-items: center; flex-wrap: wrap; }
 .modal.editor { width: min(1000px, calc(100vw - 32px)); height: min(720px, calc(100vh - 48px)); display: flex; flex-direction: column; }
 .modal.editor header { display: flex; justify-content: space-between; margin-bottom: 8px; }
 .modal.editor textarea { flex: 1; resize: none; font: 13px/1.5 var(--mono); color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 10px; tab-size: 4; }

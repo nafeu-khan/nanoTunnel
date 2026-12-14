@@ -3112,6 +3112,7 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "argon2",
+ "hmac",
  "jni 0.21.1",
  "keyring",
  "metrics-core",
@@ -3121,6 +3122,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serialport",
+ "sha2 0.11.2",
  "ssh-core",
  "tauri",
  "tauri-build",

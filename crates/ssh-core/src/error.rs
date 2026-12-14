@@ -63,6 +63,9 @@ pub enum Error {
     /// Files → Extract (archive module): a readable reason, shown as is.
     #[error("{0}")]
     Archive(String),
+    /// A transfer stopped by the user ([`crate::files::Cancel`]).
+    #[error("cancelled")]
+    Cancelled,
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

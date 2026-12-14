@@ -20,6 +20,7 @@ import { describeServer, errMsg, resolveServer } from "../core/args";
 import { hostPortKey } from "../core/hostkeys";
 import type { Core, ServerProfile, VaultData } from "../core/types";
 import { getAgent, type HandoffServer } from "./agent";
+import { setupKeyLogin } from "./keySetup";
 import { blobFromPublicLine } from "./agentProtocol";
 import { handoffAlias, handoffBlock, knownHostsLines, mainConfig, type HandoffHost } from "./sshConfig";
 
@@ -63,6 +64,8 @@ export class Handoff {
 
   /** Atomic write, owner-only. */
   private writePrivate(file: string, text: string): void {
+    // The first write on a fresh install happens before anything else created the folder.
+    this.mkdirPrivate(path.dirname(file));
     const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, text, { mode: 0o600 });
     if (process.platform !== "win32") fs.chmodSync(tmp, 0o600);
@@ -331,15 +334,24 @@ export class Handoff {
 
     const pw = chain.filter((s) => s.auth === "password");
     if (pw.length) {
+      const setUp = "Set up key login (recommended)";
       const ok = await vscode.window.showWarningMessage(
-        `Remote-SSH will ask for the password of ${pw.map((s) => `"${s.name}"`).join(", ")}`,
+        `Remote-SSH would ask for the password of ${pw.map((s) => `"${s.name}"`).join(", ")} on every connect`,
         {
           modal: true,
-          detail: "nanoTunnel never hands passwords over (they would have to be written to disk or passed to another program). Remote-SSH will prompt for them. Vault keys are handed over through the nanoTunnel agent instead.",
+          detail:
+            "nanoTunnel never hands passwords to other programs (they would have to be written to disk or passed on). " +
+            "Instead it can set up key login once: it creates a key in your vault and adds its public half to ~/.ssh/authorized_keys on the server, using the password one last time. " +
+            "Then Remote-SSH logs in through the nanoTunnel agent and never asks.",
         },
-        "Continue",
+        setUp,
+        "Continue with password",
       );
-      if (ok !== "Continue") return;
+      if (ok === setUp) {
+        for (const s of pw) if (!(await setupKeyLogin(this.core, s, false))) return;
+        d = await this.core.vault.read();
+        chain = this.chain(d, server);
+      } else if (ok !== "Continue with password") return;
     }
 
     const unpinned = chain.filter((s) => this.pins(d, s).length === 0);

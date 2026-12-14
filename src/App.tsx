@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
-import { api, authFor, endpointLabel, errorText, isTermOnly, ServerProfile } from "./api";
+import { api, authFor, endpointLabel, errorText, isTermOnly, protocolOf, ServerProfile } from "./api";
+import { isAndroid } from "./androidFiles";
 import { Dashboard } from "./components/Dashboard";
 import { I } from "./icons";
 import { SettingsDialog } from "./components/SettingsDialog";
@@ -252,6 +253,9 @@ export default function App() {
   const st = useStore();
   const [editing, setEditing] = useState<ServerProfile | "new" | null>(null);
   const [connecting, setConnecting] = useState<{ server: ServerProfile; error?: string } | null>(null);
+  /** RDP profiles open in the system's Remote Desktop app: last result per profile. */
+  const [rdp, setRdpState] = useState<Record<string, { ok?: string; err?: string; busy?: boolean }>>({});
+  const setRdp = (id: string, v: { ok?: string; err?: string; busy?: boolean }) => setRdpState((r) => ({ ...r, [id]: v }));
   const [importing, setImporting] = useState(false);
   const [alertSettings, setAlertSettings] = useState(false);
   const [settings, setSettings] = useState(false);
@@ -265,7 +269,10 @@ export default function App() {
   const [canRemember, setCanRemember] = useState(false);
 
   useEffect(() => {
-    st.load().catch(console.error);
+    // VS Code sync (docs/SYNC.md): a round after the list loads and whenever the window gets focus.
+    st.load().then(() => useStore.getState().sync(), console.error);
+    const onFocus = () => void useStore.getState().sync();
+    window.addEventListener("focus", onFocus);
     api.secretsAvailable().then(setCanRemember, () => setCanRemember(false));
     // Minimized window / backgrounded Android app → monitors pause (zero traffic).
     // Two signals: the webview's visibility and the native minimize state.
@@ -278,6 +285,7 @@ export default function App() {
     });
     return () => {
       document.removeEventListener("visibilitychange", update);
+      window.removeEventListener("focus", onFocus);
       un.then((f) => f());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -313,6 +321,7 @@ export default function App() {
       afterJump.current = s; // continued by the effect below once the jump server is up
       return startConnect(jump);
     }
+    if (protocolOf(s) === "rdp") return void openRdp(s);
     // Telnet / serial: no SSH login; the terminal opens the socket or port itself.
     if (isTermOnly(s)) return void st.connect(s, { kind: "agent" });
     // Agent login needs nothing from the user; errors show on the server page.
@@ -327,9 +336,35 @@ export default function App() {
     setConnecting({ server: s });
   };
 
+  /** RDP: start the system client (FreeRDP needs the password from us; others ask themselves). */
+  const openRdp = async (s: ServerProfile, password?: string, remember?: boolean) => {
+    setRdp(s.id, { busy: true });
+    try {
+      if (password === undefined && !isAndroid) {
+        const c = await api.rdpClient();
+        if (!c.name) return setRdp(s.id, { err: c.hint });
+        if (c.needsPassword) {
+          const saved = canRemember ? await api.getSecret(s.id).catch(() => null) : null;
+          if (saved === null) return setRdp(s.id, {}), setConnecting({ server: s });
+          password = saved;
+        }
+      }
+      const r = await api.rdpOpen(s, password ?? null);
+      if (remember && password && canRemember) api.setSecret(s.id, password).catch(() => {});
+      setRdp(s.id, {
+        ok: r.client
+          ? `Opened in ${r.client}${r.tunnelId != null ? ` · through SSH (${r.address})` : ""}`
+          : `Tunnel ready: point your RDP app at ${r.address}`,
+      });
+    } catch (e) {
+      setRdp(s.id, { err: errorText(e) });
+    }
+  };
+
   const doConnect = async (secret: string, remember: boolean) => {
     const s = connecting!.server;
     setConnecting(null);
+    if (protocolOf(s) === "rdp") return void openRdp(s, secret, remember);
     const ok = await st.connect(s, authFor(s, secret), remember ? { secret } : undefined);
     if (!ok) {
       const err = useStore.getState().live[s.id]?.error;
@@ -395,7 +430,11 @@ export default function App() {
                   if (!(await ask(`Remove ${server.name} from nanoTunnel?`, { ok: "Remove" }))) return;
                   if (await cleanupAlertsBeforeRemove(server, live?.state === "connected")) st.remove(server.id);
                 }}><I n="trash" /></button>
-                {live?.state === "connected" ? (
+                {protocolOf(server) === "rdp" ? (
+                  <button className="primary" disabled={rdp[server.id]?.busy} onClick={() => startConnect(server)}>
+                    <I n="plug" /> {rdp[server.id]?.busy ? "Opening…" : "Open"}
+                  </button>
+                ) : live?.state === "connected" ? (
                   <button onClick={() => st.disconnect(server.id)}><I n="power" /> Disconnect</button>
                 ) : (
                   <button className="primary" disabled={live?.state === "connecting"} onClick={() => startConnect(server)}>
@@ -407,7 +446,11 @@ export default function App() {
 
             <ReconnectBanner serverId={server.id} />
             {live?.error && live.state !== "reconnecting" && <div className="banner error">{live.error}</div>}
-            {live?.state !== "connected" && live?.state !== "connecting" && live?.state !== "reconnecting" && !live?.error && (
+            {protocolOf(server) === "rdp" && rdp[server.id]?.err && <div className="banner error">{rdp[server.id].err}</div>}
+            {protocolOf(server) === "rdp" && (
+              <div className="empty"><I n="server" /> {rdp[server.id]?.ok ?? "Remote Desktop opens in your computer's RDP app."}</div>
+            )}
+            {protocolOf(server) !== "rdp" && live?.state !== "connected" && live?.state !== "connecting" && live?.state !== "reconnecting" && !live?.error && (
               <div className="empty"><I n="plug" /> Not connected.</div>
             )}
           </>

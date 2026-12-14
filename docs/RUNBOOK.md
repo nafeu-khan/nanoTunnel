@@ -530,8 +530,11 @@ One-time:
 
 Each release:
 
-1. Bump the version, commit, push.
-2. Tag and push the tag: `git tag v0.1.0 && git push origin v0.1.0`.
+1. Commit and push. The version comes from the tag: the workflow writes `v1.2.3` into
+   `tauri.conf.json` and `package.json` before building (use plain `vX.Y.Z`; Windows MSI
+   rejects pre-release suffixes). Each tag must be higher than the last, or the in-app
+   updater won't offer it.
+2. Tag and push the tag: `git tag v0.1.1 && git push origin v0.1.1`.
 3. The workflow runs three jobs:
 
 | Job | Runs on | Produces |
@@ -541,7 +544,10 @@ Each release:
 | `android-release` | `ubuntu-22.04` | Tag builds only: attaches the signed APK to the draft release (skipped with a warning when there is no signed APK) |
 | `test` | `ubuntu-22.04` | `cargo test -p metrics-core -p ssh-core` |
 
-4. Open the draft release on GitHub, check the files, and publish it by hand.
+4. Open the draft release on GitHub, check the files, and publish it by hand. Leave
+   **"Set as a pre-release" unticked**: the updater reads `releases/latest/download/latest.json`,
+   and GitHub's "latest" skips pre-releases. `latest.json` and the `.sig` files only appear
+   when the `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets are set.
 5. For Android, either keep using the locally signed APK from `dev/sign-apk.sh`,
    or let CI sign it by adding two repository secrets (Settings → Secrets and
    variables → Actions). This puts your signing key on GitHub, so only do it

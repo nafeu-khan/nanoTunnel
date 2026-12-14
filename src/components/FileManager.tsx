@@ -1,7 +1,7 @@
 import { Channel } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { KeyboardEvent, MouseEvent, useCallback, useEffect, useRef, useState } from "react";
-import { BulkReport, errorText, Listing, Progress, RemoteEntry } from "../api";
+import { BulkReport, ChmodScope, errorText, Listing, Progress, RemoteEntry } from "../api";
 import { copyText } from "../clipboard";
 import { fileIcon, I } from "../icons";
 import { ask } from "../ask";
@@ -10,6 +10,7 @@ import { fileBackend } from "../fileBackend";
 import { promptText, showMessage } from "../promptText";
 import { useFileDrop } from "../useFileDrop";
 import { InfoTip } from "./InfoTip";
+import { Modal } from "./Dialogs";
 import { CodeEditor, detectLang } from "./CodeEditor";
 import { api } from "../api";
 import { archiveInfo } from "../archive";
@@ -21,11 +22,21 @@ const fmtSize = (b: number) => {
   return `${b.toFixed(i && b < 10 ? 1 : 0)}${u[i]}`;
 };
 const isTouch = typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches;
-/** `rwxr-xr-x` → `755` (prefill for the permissions prompt). */
-const modeOctal = (m: string) =>
-  /^[rwxsStT-]{9}$/.test(m)
-    ? [0, 3, 6].map((i) => (m[i] === "r" ? 4 : 0) + (m[i + 1] === "w" ? 2 : 0) + (/[xst]/.test(m[i + 2]) ? 1 : 0)).join("")
-    : "644";
+/** `rwxr-xr-x` → 0o755, `rwxrwxrwt` → 0o1777; null when the server gave no mode. */
+const modeBits = (m: string): number | null => {
+  if (!/^[rwxsStT-]{9}$/.test(m)) return null;
+  let b = 0;
+  [...m].forEach((c, i) => { if (c !== "-" && c !== "S" && c !== "T") b |= 1 << (8 - i); });
+  if (/[sS]/.test(m[2])) b |= 0o4000;
+  if (/[sS]/.test(m[5])) b |= 0o2000;
+  if (/[tT]/.test(m[8])) b |= 0o1000;
+  return b;
+};
+const octal = (b: number) => b.toString(8).padStart(b > 0o777 ? 4 : 3, "0");
+/** FTP servers found without SITE CHMOD (this run): the Permissions action is hidden for them. */
+const noChmod = new Set<string>();
+/** Transfer ids, unique across Files views (the backend keeps one cancel registry). */
+let nextTransfer = 1;
 const fmtTime = (t: number | null) => (t ? new Date(t * 1000).toLocaleString() : "");
 function Icon({ e }: { e: RemoteEntry }) {
   const [n, c] = fileIcon(e.name, e.kind);
@@ -39,8 +50,83 @@ interface Transfer {
   total: number;
   error?: string;
   finished?: boolean;
+  cancelled?: boolean;
+  /** ✕ pressed, waiting for the backend to stop between chunks. */
+  stopping?: boolean;
   /** What done/total count: bytes (transfers) or entries (deletes); "busy": no progress (extract). */
   unit?: "bytes" | "entries" | "busy";
+  /** Folder transfers: [files handled, files planned]. */
+  files?: [number, number];
+  /** Bytes per second (smoothed). */
+  rate?: number;
+  /** Set for transfers that can be stopped (passes `id` to the backend). */
+  cancellable?: boolean;
+}
+type Prog = Progress & { files?: [number, number] };
+/** Finished transfers leave the list after this; failed ones stay until dismissed. */
+const CLEAR_AFTER_MS = 4000;
+
+/** Read / write / execute grid for owner, group and other, synced with an octal field. */
+function PermDialog({ entry, onDone }: { entry: RemoteEntry; onDone: (r: { mode: string; scope: ChmodScope } | null) => void }) {
+  const cur = modeBits(entry.mode);
+  const [bits, setBits] = useState(cur ?? (entry.kind === "dir" ? 0o755 : 0o644));
+  const [text, setText] = useState(octal(bits));
+  const [recurse, setRecurse] = useState(false);
+  const [scope, setScope] = useState<ChmodScope>("all");
+  const isDir = entry.kind === "dir";
+  const set = (b: number) => (setBits(b), setText(octal(b)));
+  const valid = /^[0-7]{3,4}$/.test(text);
+  return (
+    <Modal title="Permissions" onClose={() => onDone(null)} className="perm-dialog">
+      <form className="form" onSubmit={(e) => (e.preventDefault(), valid && onDone({ mode: octal(bits), scope: isDir && recurse ? scope : "this" }))}>
+        <p className="sub perm-name"><b>{entry.name}</b>{cur !== null && <> · now <code>{entry.mode}</code> ({octal(cur)})</>}</p>
+        <table className="perm-grid">
+          <thead><tr><th /><th>Read</th><th>Write</th><th>Exec</th></tr></thead>
+          <tbody>
+            {(["Owner", "Group", "Other"] as const).map((who, r) => (
+              <tr key={who}>
+                <th>{who}</th>
+                {[4, 2, 1].map((v) => {
+                  const bit = v << (3 * (2 - r));
+                  return (
+                    <td key={v}>
+                      <input type="checkbox" aria-label={`${who} ${v === 4 ? "read" : v === 2 ? "write" : "execute"}`}
+                        checked={(bits & bit) !== 0} onChange={(e) => set(e.target.checked ? bits | bit : bits & ~bit)} />
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <label>Octal
+          <input value={text} maxLength={4} spellCheck={false} autoFocus className={valid ? "" : "bad"}
+            onChange={(e) => {
+              const v = e.target.value.replace(/[^0-7]/g, "");
+              setText(v);
+              if (/^[0-7]{3,4}$/.test(v)) setBits(parseInt(v, 8));
+            }} />
+        </label>
+        {isDir && (
+          <div className="row perm-recurse">
+            <label className="check"><input type="checkbox" checked={recurse} onChange={(e) => setRecurse(e.target.checked)} /> Apply to contents</label>
+            {recurse && (
+              <select value={scope} onChange={(e) => setScope(e.target.value as ChmodScope)} aria-label="Apply to">
+                <option value="all">files and folders</option>
+                <option value="files">files only</option>
+                <option value="dirs">folders only</option>
+              </select>
+            )}
+            <InfoTip label="About applying to contents">Links inside are skipped. "files only" leaves this folder as it is.</InfoTip>
+          </div>
+        )}
+        <div className="actions">
+          <button type="button" onClick={() => onDone(null)}>Cancel</button>
+          <button className="primary" type="submit" disabled={!valid}>Apply</button>
+        </div>
+      </form>
+    </Modal>
+  );
 }
 
 function Editor({ serverId, path, onClose }: { serverId: string; path: string; onClose: () => void }) {
@@ -119,6 +205,8 @@ export function FileManager({ serverId }: { serverId: string }) {
   const anchor = useRef<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [transfers, setTransfers] = useState<Transfer[]>([]);
+  const [tfOpen, setTfOpen] = useState(true);
+  const [perm, setPerm] = useState<RemoteEntry | null>(null);
   const [showHidden, setShowHidden] = useState(false);
   // SFTP for SSH profiles, FTP/FTPS for ftp/ftps profiles (src/fileBackend.ts).
   const fb = fileBackend(serverId);
@@ -179,14 +267,42 @@ export function FileManager({ serverId }: { serverId: string }) {
     }
   };
 
-  const track = (label: string, unit: Transfer["unit"] = "bytes") => {
-    const id = Date.now() + Math.random();
-    setTransfers((t) => [...t, { id, label, done: 0, total: 0, unit }]);
-    const ch = new Channel<Progress>();
-    ch.onmessage = (p) => setTransfers((t) => t.map((x) => (x.id === id ? { ...x, ...p } : x)));
-    const finish = (error?: string) =>
-      setTransfers((t) => t.map((x) => (x.id === id ? { ...x, finished: true, error } : x)));
-    return { ch, finish, id };
+  /** Adds a row to the transfer panel. `cancellable`: pass `id` to the backend so ✕ can stop it.
+   *  `finish(error)`: "cancelled" (the backend's word for a stopped transfer) is not an error. */
+  const track = (label: string, unit: Transfer["unit"] = "bytes", cancellable = false) => {
+    const id = nextTransfer++;
+    setTransfers((t) => [...t, { id, label, done: 0, total: 0, unit, cancellable }]);
+    setTfOpen(true);
+    const ch = new Channel<Prog>();
+    let last = { t: performance.now(), done: 0 };
+    ch.onmessage = (p) => {
+      const now = performance.now();
+      const dt = (now - last.t) / 1000;
+      // Read now: React runs the updater later, after `last` below has moved on.
+      const prev = last.done;
+      setTransfers((t) => t.map((x) => {
+        if (x.id !== id) return x;
+        let rate = x.rate;
+        if (unit === "bytes" && dt >= 0.25 && p.done >= prev) {
+          const r = (p.done - prev) / dt;
+          rate = rate === undefined ? r : rate * 0.7 + r * 0.3;
+        }
+        return { ...x, ...p, rate };
+      }));
+      if (dt >= 0.25 || p.done < last.done) last = { t: now, done: p.done };
+    };
+    const finish = (error?: string) => {
+      const cancelled = error === "cancelled";
+      setTransfers((t) => t.map((x) => (x.id === id ? { ...x, finished: true, cancelled, error: cancelled ? undefined : error } : x)));
+      if (!error || cancelled) setTimeout(() => setTransfers((t) => t.filter((x) => x.id !== id)), CLEAR_AFTER_MS);
+    };
+    return { ch: ch as Channel<Progress>, finish, id };
+  };
+  const isCancel = (x: unknown) => errorText(x) === "cancelled";
+  const cancelTransfer = (t: Transfer) => {
+    if (!t.cancellable || t.finished) return;
+    fb.cancel(t.id).catch(() => {});
+    setTransfers((ts) => ts.map((x) => (x.id === t.id ? { ...x, cancellable: false, stopping: true } : x)));
   };
 
   // ── selection ──
@@ -266,8 +382,8 @@ export function FileManager({ serverId }: { serverId: string }) {
     }
     const local = await save({ defaultPath: e.name, title: "Save file as" });
     if (!local) return;
-    const { ch, finish } = track(`↓ ${e.name}`);
-    fb.download(e.path, local, ch).then(() => finish(), (x) => finish(errorText(x)));
+    const { ch, finish, id } = track(`↓ ${e.name}`, "bytes", true);
+    fb.download(e.path, local, ch, id).then(() => finish(), (x) => finish(errorText(x)));
   };
 
   const upload = async (directory = false) => {
@@ -282,24 +398,25 @@ export function FileManager({ serverId }: { serverId: string }) {
       // Picker URIs, files only: one upload each, as before.
       for (const local of locals) {
         const name = local.split(/[\\/]/).pop()!;
-        const { ch, finish } = track(`↑ ${name}`);
-        fb.upload(local, dir, ch).then(
+        const { ch, finish, id } = track(`↑ ${name}`, "bytes", true);
+        fb.upload(local, dir, ch, id).then(
           () => (finish(), load(dir)),
           (x) => finish(errorText(x)),
         );
       }
       return;
     }
-    const { ch, finish } = track(`↑ ${locals.length === 1 ? locals[0].split(/[\\/]/).pop() : count(locals.length)}`);
+    const { ch, finish, id } = track(`↑ ${locals.length === 1 ? locals[0].split(/[\\/]/).pop() : count(locals.length)}`, "bytes", true);
     try {
-      const r = await fb.uploadMany(locals, dir, ch);
+      const r = await fb.uploadMany(locals, dir, ch, id);
       finish(r.failed ? `${r.failed} failed` : undefined);
       await load(dir);
       const skipped = r.skipped.length ? `Skipped ${count(r.skipped.length)} (links or special files): ${r.skipped.slice(0, 5).join(", ")}${r.skipped.length > 5 ? " …" : ""}` : "";
       if (r.failed || skipped) setErr([failures("upload", r), skipped].filter(Boolean).join(" — "));
     } catch (x) {
       finish(errorText(x));
-      setErr(errorText(x));
+      if (isCancel(x)) await load(dir); // files sent before the stop stay
+      else setErr(errorText(x));
     }
   };
 
@@ -339,9 +456,9 @@ export function FileManager({ serverId }: { serverId: string }) {
     }
     const dir = await open({ directory: true, title: `Download ${label(items)} into folder` });
     if (!dir || Array.isArray(dir)) return;
-    const { ch, finish } = track(`↓ ${label(items)}`);
+    const { ch, finish, id } = track(`↓ ${label(items)}`, "bytes", true);
     try {
-      const r = await fb.downloadMany(items.map((e) => e.path), dir, ch);
+      const r = await fb.downloadMany(items.map((e) => e.path), dir, ch, id);
       finish(r.failed ? `${r.failed} failed` : undefined);
       const skipped = r.skipped.length ? `Skipped ${count(r.skipped.length)} (links to folders or special files): ${r.skipped.slice(0, 5).join(", ")}${r.skipped.length > 5 ? " …" : ""}` : "";
       if (r.failed || skipped) setErr([failures("download", r), skipped].filter(Boolean).join(" — "));
@@ -399,6 +516,23 @@ export function FileManager({ serverId }: { serverId: string }) {
       }
     };
     await go(false);
+  };
+
+  /** SFTP setstat / FTP SITE CHMOD, optionally into a folder's contents. */
+  const applyPerm = async (e: RemoteEntry, mode: string, scope: ChmodScope) => {
+    const { ch, finish } = track(`Permissions ${e.name} → ${mode}`, scope === "this" ? "busy" : "entries");
+    try {
+      const r = await fb.chmod(e.path, mode, scope, ch);
+      finish(r.failed ? `${r.failed} failed` : undefined);
+      await load(cwd);
+      if (r.failed) setErr(failures("change", r));
+      else setNote(scope === "this" ? `Mode ${mode}` : `Mode ${mode} on ${count(r.done)}`);
+    } catch (x) {
+      const m = errorText(x);
+      finish(m);
+      if (fb.kind === "ftp" && m.includes("does not support SITE CHMOD")) noChmod.add(serverId);
+      setErr(m);
+    }
   };
 
   const copyPaths = async (items: RemoteEntry[]) => {
@@ -491,14 +625,8 @@ export function FileManager({ serverId }: { serverId: string }) {
               const n = await promptText(`Rename ${sel.name} to`, { title: "Rename", value: sel.name, ok: "Rename", validate: (v) => (v.trim() ? null : "Enter a name") });
               if (n?.trim() && n.trim() !== sel.name) run(() => fb.rename(sel.path, n.trim()));
             }}><I n="pencil" /> Rename</button>
-            {fb.chmod && (
-              <button title="Change permissions (SITE CHMOD)" onClick={async () => {
-                const m = await promptText(`Permissions of ${sel.name} (octal, e.g. 644)`, {
-                  title: "Permissions", value: modeOctal(sel.mode), ok: "Apply",
-                  validate: (v) => (/^[0-7]{3,4}$/.test(v.trim()) ? null : "Use octal digits like 644 or 0755"),
-                });
-                if (m?.trim()) run(() => fb.chmod!(sel.path, m.trim()));
-              }}><I n="lock" /> Permissions</button>
+            {sel.kind !== "symlink" && !noChmod.has(serverId) && (
+              <button title="Permissions" onClick={() => setPerm(sel)}><I n="lock" /> Permissions</button>
             )}
             <button onClick={() => moveItems([sel])}><I n="folderOpen" /> Move to…</button>
             <button onClick={() => copyPaths([sel])}><I n="link" /> Copy path</button>
@@ -514,28 +642,55 @@ export function FileManager({ serverId }: { serverId: string }) {
         )}
       </div>
 
-      {transfers.length > 0 && (
-        <div className="transfers">
-          {transfers.map((t) => (
-            <div key={t.id} className="transfer">
-              <span>{t.label}</span>
-              <div className="bar"><div className={`fill ${t.error ? "crit" : "ok"}`} style={{ width: `${t.total ? (t.done / t.total) * 100 : t.finished ? 100 : 0}%` }} /></div>
-              <span className="sub">
-                {t.error ??
-                  (t.finished
+      {transfers.length > 0 && (() => {
+        const running = transfers.filter((t) => !t.finished);
+        const stoppable = running.filter((t) => t.cancellable);
+        const bytes = running.filter((t) => t.unit === "bytes" && t.total);
+        const pct = bytes.length ? Math.floor((bytes.reduce((a, t) => a + t.done, 0) / bytes.reduce((a, t) => a + t.total, 0)) * 100) : null;
+        const failed = transfers.filter((t) => t.error).length;
+        return (
+          <div className={`transfers${tfOpen ? "" : " closed"}`}>
+            <div className="transfers-head">
+              <button className="link" onClick={() => setTfOpen(!tfOpen)} aria-expanded={tfOpen} title={tfOpen ? "Collapse" : "Expand"}>
+                <I n={tfOpen ? "chevDown" : "chevRight"} /> {running.length ? `${running.length} running` : "Transfers"}
+                {pct !== null && ` · ${pct}%`}{failed > 0 && <span className="c-red"> · {failed} failed</span>}
+              </button>
+              {stoppable.length > 1 && <button className="link" onClick={() => stoppable.forEach(cancelTransfer)}>Cancel all</button>}
+              {!running.length && <button className="link" onClick={() => setTransfers([])}>Clear</button>}
+            </div>
+            {tfOpen && transfers.map((t) => {
+              const pctT = t.total ? Math.min(100, (t.done / t.total) * 100) : t.finished ? 100 : 0;
+              const status = t.error ?? (t.cancelled
+                ? "cancelled"
+                : t.stopping && !t.finished
+                  ? "stopping…"
+                  : t.finished
                     ? "done"
                     : t.unit === "busy"
                       ? "working…"
                       : t.unit === "entries"
-                      ? t.total ? `${t.done} / ${t.total}` : "scanning…"
-                      : `${fmtSize(t.done)} / ${fmtSize(t.total)}`)}
-              </span>
-            </div>
-          ))}
-          <button className="link" onClick={() => setTransfers((t) => t.filter((x) => !x.finished))}>Clear finished</button>
-        </div>
-      )}
+                        ? t.total ? `${t.done} / ${t.total}` : "scanning…"
+                        : t.total
+                          ? `${Math.floor(pctT)}% · ${fmtSize(t.done)} / ${fmtSize(t.total)}${t.rate ? ` · ${fmtSize(t.rate)}/s` : ""}`
+                          : t.done ? fmtSize(t.done) : "scanning…");
+              return (
+                <div key={t.id} className={`transfer${t.error ? " failed" : ""}`}>
+                  <span className="t-name" title={t.label}>{t.label}{t.files && t.files[1] > 1 && <span className="sub"> {t.files[0]}/{t.files[1]}</span>}</span>
+                  <div className="bar"><div className={`fill ${t.error ? "crit" : t.cancelled ? "warn" : "ok"}`} style={{ width: `${pctT}%` }} /></div>
+                  <span className="sub t-status" title={t.error}>{status}</span>
+                  {t.cancellable && !t.finished ? (
+                    <button className="t-x" title="Cancel" aria-label={`Cancel ${t.label}`} onClick={() => cancelTransfer(t)}><I n="close" /></button>
+                  ) : t.error ? (
+                    <button className="t-x" title="Dismiss" aria-label="Dismiss" onClick={() => setTransfers((ts) => ts.filter((x) => x.id !== t.id))}><I n="close" /></button>
+                  ) : <span />}
+                </div>
+              );
+            })}
+          </div>
+        );
+      })()}
 
+      {perm && <PermDialog entry={perm} onDone={(r) => { const e = perm; setPerm(null); if (r) applyPerm(e, r.mode, r.scope); }} />}
       {editing && <Editor serverId={serverId} path={editing} onClose={() => (setEditing(null), load(cwd))} />}
     </div>
   );

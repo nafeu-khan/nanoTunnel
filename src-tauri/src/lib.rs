@@ -12,6 +12,7 @@ mod cron;
 mod docker;
 mod archive;
 mod browser;
+mod rdp;
 mod files;
 mod ftp;
 mod keys;
@@ -28,6 +29,7 @@ mod serial;
 mod servers;
 mod serverio;
 mod snippets;
+mod sync;
 mod sysinfo;
 mod telnet;
 mod updater;
@@ -368,7 +370,11 @@ pub fn run() {
             files::files_download_many,
             archive::files_extract,
             browser::browser_open,
+            rdp::rdp_client,
+            rdp::rdp_open,
             files::files_upload_many,
+            files::files_cancel,
+            files::files_chmod,
             ftp::ftp_connect,
             ftp::ftp_trust_cert,
             ftp::ftp_disconnect,
@@ -465,6 +471,12 @@ pub fn run() {
             backup::backup_export,
             backup::backup_preview,
             backup::backup_import,
+            sync::sync_status,
+            sync::sync_link_new,
+            sync::sync_link_existing,
+            sync::sync_unlink,
+            sync::sync_show_code,
+            sync::sync_now,
             localfile::local_write_text,
             serverio::servers_file_preview,
             serverio::servers_export_file,

@@ -1,10 +1,12 @@
 //! File-manager and import commands. All logic lives in ssh-core.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use ssh_core::files::{BulkReport, Listing, TextFile};
+use ssh_core::files::{BulkReport, Cancel, ChmodScope, Listing, TextFile};
 use ssh_core::ssh_config::ImportedHost;
 use tauri::ipc::Channel;
 use tauri::State;
@@ -62,16 +64,72 @@ pub async fn files_write_text(
 pub struct Progress {
     done: u64,
     total: u64,
+    /// Bulk transfers: [files handled, files planned].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    files: Option<[u64; 2]>,
 }
 
 /// Throttle progress messages to ~10/s so a fast LAN transfer doesn't flood the UI.
-fn throttled(ch: Channel<Progress>) -> impl FnMut(u64, u64) + Send {
+pub fn throttled(ch: Channel<Progress>) -> impl FnMut(u64, u64) + Send {
     let mut last = Instant::now() - Duration::from_secs(1);
     move |done, total| {
         if done >= total || last.elapsed() >= Duration::from_millis(100) {
             last = Instant::now();
-            let _ = ch.send(Progress { done, total });
+            let _ = ch.send(Progress { done, total, files: None });
         }
+    }
+}
+
+/// [`throttled`] for a cancellable transfer: also sends the file counts of a bulk one.
+pub fn throttled_ctl(ch: Channel<Progress>, ctl: Cancel) -> impl FnMut(u64, u64) + Send {
+    let mut last = Instant::now() - Duration::from_secs(1);
+    move |done, total| {
+        if done >= total || last.elapsed() >= Duration::from_millis(100) {
+            last = Instant::now();
+            let (f, n) = ctl.files();
+            let _ = ch.send(Progress { done, total, files: (n > 0).then_some([f, n]) });
+        }
+    }
+}
+
+// ── cancellable transfers ──
+// The Files view gives each transfer an id (`transferId`); `files_cancel(id)` sets its
+// flag, which ssh-core checks between chunks and between files (SFTP and FTP alike).
+
+fn cancels() -> &'static Mutex<HashMap<u64, Cancel>> {
+    static C: OnceLock<Mutex<HashMap<u64, Cancel>>> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+/// The cancel flag of one running transfer; unregistered when dropped.
+pub struct CancelToken(Option<u64>, Cancel);
+
+impl CancelToken {
+    pub fn new(id: Option<u64>) -> Self {
+        let c = Cancel::default();
+        if let Some(id) = id {
+            cancels().lock().unwrap().insert(id, c.clone());
+        }
+        Self(id, c)
+    }
+    pub fn get(&self) -> &Cancel {
+        &self.1
+    }
+}
+
+impl Drop for CancelToken {
+    fn drop(&mut self) {
+        if let Some(id) = self.0 {
+            cancels().lock().unwrap().remove(&id);
+        }
+    }
+}
+
+/// Stops the transfer `transfer_id` (SFTP or FTP). Unknown ids (already finished) are ignored.
+#[tauri::command]
+pub fn files_cancel(transfer_id: u64) {
+    if let Some(c) = cancels().lock().unwrap().get(&transfer_id) {
+        c.cancel();
     }
 }
 
@@ -82,8 +140,10 @@ pub async fn files_download(
     remote: String,
     local: PathBuf,
     on_progress: Channel<Progress>,
+    transfer_id: Option<u64>,
 ) -> CmdResult<u64> {
-    session(&state, &server_id)?.download(&remote, &local, throttled(on_progress)).await.map_err(e)
+    let t = CancelToken::new(transfer_id);
+    session(&state, &server_id)?.download_with_cancel(&remote, &local, t.get(), throttled_ctl(on_progress, t.get().clone())).await.map_err(e)
 }
 
 #[tauri::command]
@@ -93,8 +153,24 @@ pub async fn files_upload(
     local: PathBuf,
     remote_dir: String,
     on_progress: Channel<Progress>,
+    transfer_id: Option<u64>,
 ) -> CmdResult<String> {
-    session(&state, &server_id)?.upload(&local, &remote_dir, throttled(on_progress)).await.map_err(e)
+    let t = CancelToken::new(transfer_id);
+    session(&state, &server_id)?.upload_with_cancel(&local, &remote_dir, t.get(), throttled_ctl(on_progress, t.get().clone())).await.map_err(e)
+}
+
+/// Permission bits over SFTP (setstat; no exec). `mode`: octal like "644"; `scope`
+/// missing = only `path`. Progress counts items.
+#[tauri::command]
+pub async fn files_chmod(
+    state: State<'_, AppState>,
+    server_id: String,
+    path: String,
+    mode: String,
+    scope: Option<ChmodScope>,
+    on_progress: Channel<Progress>,
+) -> CmdResult<BulkReport> {
+    session(&state, &server_id)?.chmod(&path, &mode, scope.unwrap_or_default(), throttled(on_progress)).await.map_err(e)
 }
 
 /// Deletes files and whole folders (links are removed, never followed).
@@ -123,8 +199,10 @@ pub async fn files_download_many(
     paths: Vec<String>,
     local_dir: PathBuf,
     on_progress: Channel<Progress>,
+    transfer_id: Option<u64>,
 ) -> CmdResult<BulkReport> {
-    session(&state, &server_id)?.download_many(&paths, &local_dir, throttled(on_progress)).await.map_err(e)
+    let t = CancelToken::new(transfer_id);
+    session(&state, &server_id)?.download_many_with_cancel(&paths, &local_dir, t.get(), throttled_ctl(on_progress, t.get().clone())).await.map_err(e)
 }
 
 /// Uploads local files and folders (recursively) into `remote_dir`. Progress in
@@ -136,8 +214,10 @@ pub async fn files_upload_many(
     locals: Vec<PathBuf>,
     remote_dir: String,
     on_progress: Channel<Progress>,
+    transfer_id: Option<u64>,
 ) -> CmdResult<BulkReport> {
-    session(&state, &server_id)?.upload_many(&locals, &remote_dir, throttled(on_progress)).await.map_err(e)
+    let t = CancelToken::new(transfer_id);
+    session(&state, &server_id)?.upload_many_with_cancel(&locals, &remote_dir, t.get(), throttled_ctl(on_progress, t.get().clone())).await.map_err(e)
 }
 
 #[tauri::command]

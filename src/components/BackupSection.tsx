@@ -1,7 +1,9 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { errorText } from "../api";
+import { isAndroid } from "../androidFiles";
+import { api, errorText } from "../api";
+import { copyText } from "../clipboard";
 import { ask } from "../ask";
 import { I } from "../icons";
 import { promptText, showMessage } from "../promptText";
@@ -103,6 +105,7 @@ export function KeysBackupSection({ onCloseSettings }: { onCloseSettings: () => 
   const doImport = () => guard(restoreBackup);
 
   return (
+    <>
     <section>
       <h3>
         SSH keys &amp; backup
@@ -120,6 +123,101 @@ export function KeysBackupSection({ onCloseSettings }: { onCloseSettings: () => 
         Include saved passwords in the backup
       </label>
     </section>
+    {!isAndroid && <VsCodeSyncSection />}
+    </>
+  );
+}
+
+/** Settings section: link the server list with the VS Code extension (docs/SYNC.md). */
+function VsCodeSyncSection() {
+  const [linked, setLinked] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  // The link code lives in the OS keychain: without one, Link can only fail.
+  const [keychain, setKeychain] = useState(true);
+  const refresh = () => api.syncStatus().then((s) => setLinked(s.linked), () => setLinked(false));
+  useEffect(() => {
+    void refresh();
+    api.secretsAvailable().then(setKeychain, () => setKeychain(false));
+  }, []);
+
+  const run = async (f: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await f();
+    } catch (e) {
+      await showMessage(errorText(e), "VS Code sync");
+    } finally {
+      setBusy(false);
+      void refresh();
+    }
+  };
+  const link = () => run(async () => {
+    const st = await api.syncStatus();
+    if (!st.fileExists) {
+      const code = await api.syncLinkNew();
+      await useStore.getState().sync();
+      await showCode(code, "Enter this code in VS Code (nanoTunnel: Link with Desktop App…) to start syncing.");
+      return;
+    }
+    const code = await promptText("Link code shown in VS Code", {
+      title: "VS Code sync", ok: "Link", placeholder: "ABCD-EFGH-…",
+      validate: (v) => (v.toUpperCase().replace(/[^A-Z2-7]/g, "").length === 32 ? null : "A link code has 32 letters and digits."),
+    });
+    if (code === null) return;
+    await api.syncLinkExisting(code);
+    await useStore.getState().sync();
+  });
+  const show = () => run(async () => showCode(await api.syncShowCode(), "Enter this code in VS Code to link it."));
+  const unlink = () => run(async () => {
+    if (!(await ask("Stop syncing the server list with VS Code on this computer? Servers already copied stay.", { title: "VS Code sync", ok: "Unlink" }))) return;
+    await api.syncUnlink();
+  });
+
+  return (
+    <section>
+      <h3>
+        VS Code sync
+        <InfoTip label="About VS Code sync">
+          Keeps SSH servers, saved passwords and tunnels the same in this app and the nanoTunnel VS Code extension on this
+          computer, both ways. The shared file in <code>~/.nanotunnel/sync</code> is encrypted with the link code, which is kept
+          only in each side's keychain. Unlink stops syncing here only; servers stay.
+        </InfoTip>
+      </h3>
+      <div className="backup-row">
+        <span className="sub">{!keychain ? "Needs the system keychain (none found)" : linked === null ? "…" : linked ? "Linked" : "Not linked"}</span>
+        {keychain && linked === false && <button disabled={busy} onClick={() => void link()}><I n="link" /> Link…</button>}
+        {linked && <button disabled={busy} onClick={() => void show()}>Show code</button>}
+        {linked && <button disabled={busy} onClick={() => void unlink()}>Unlink</button>}
+      </div>
+    </section>
+  );
+}
+
+/** The link code with a Copy button. */
+function showCode(code: string, hint: string): Promise<void> {
+  return new Promise((resolve) => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const finish = () => {
+      resolve();
+      setTimeout(() => { root.unmount(); host.remove(); });
+    };
+    root.render(<CodeDialog code={code} hint={hint} onDone={finish} />);
+  });
+}
+
+function CodeDialog({ code, hint, onDone }: { code: string; hint: string; onDone: () => void }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <Modal title="VS Code link code" onClose={onDone}>
+      <p className="sub">{hint}</p>
+      <p><code style={{ fontSize: "1.1em", userSelect: "all" }}>{code}</code></p>
+      <div className="actions">
+        <button onClick={() => void copyText(code).then(() => setCopied(true))}>{copied ? <><I n="check" /> Copied</> : "Copy"}</button>
+        <button className="primary" onClick={onDone}>Done</button>
+      </div>
+    </Modal>
   );
 }
 

@@ -96,6 +96,17 @@ mod imp {
     }
 }
 
+/// Blocking keychain access for other modules (sync.rs); call from a blocking thread.
+pub(crate) fn get_now(id: &str) -> Result<Option<String>, String> {
+    imp::get(id)
+}
+pub(crate) fn set_now(id: &str, secret: &str) -> Result<(), String> {
+    imp::set(id, secret)
+}
+pub(crate) fn delete_now(id: &str) -> Result<(), String> {
+    imp::delete(id)
+}
+
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
 }
